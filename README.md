@@ -30,6 +30,12 @@
 - 登录凭据仅保存在本机插件数据目录（支持 `--cindy-account-dir` 多账号严格隔离），请求仅发往 WorkBuddy 官方接口。
 - 暂未支持远程工作区 / 访客分享 / `hostToolsOnly` 工具限制模式，传入对应参数时会明确拒绝启动。
 
+### 免责声明
+- 本项目为**非官方社区开源工具**，与腾讯、WorkBuddy、DeepSeek 或 Cindy 官方无任何隶属、合作或背书关系。
+- 本项目不提供、不代售、不共享任何账号、Token 或额度；所有请求均由用户使用自己的官方账号与额度在本地发起。
+- 本项目仅供个人学习、研究与自用；请遵守相关服务商的使用条款，因违规使用、共享转卖或高频滥用导致的账号风控或限制风险由使用者自行承担。
+- 仓库中涉及的产品名称、品牌标识与图标版权及商标均归各自原权利人所有；如原权利人认为存在不当使用，请联系作者处理或移除。
+
 ---
 
 ## English
@@ -57,6 +63,12 @@ A [Cindy](https://cindy.app) plugin that connects your **WorkBuddy** account (CN
 - **Zero external npm dependencies** (Node.js built-ins only).
 - Credentials are stored locally per account directory (`--cindy-account-dir` supported for strict multi-account isolation) and are sent only to official WorkBuddy endpoints.
 - Remote/guest workspace and `hostToolsOnly` flags are refused until built-in tool stripping is guaranteed.
+
+### Disclaimer
+- This is an **unofficial community open-source project** and is not affiliated with, endorsed by, or sponsored by Tencent, WorkBuddy, DeepSeek, or Cindy.
+- No accounts, tokens, or quotas are provided, sold, or shared; all requests are sent locally using the user's own official account and credits.
+- Intended solely for personal learning, research, and self-use. Users are responsible for complying with upstream Terms of Service and accept any risk of rate-limiting or account restriction.
+- All product names, trademarks, and brand assets belong to their respective owners. Rights holders may contact the author for removal or modification if needed.
 
 ---
 
