@@ -73,7 +73,7 @@ A [Cindy](https://cindy.app) plugin that connects your **WorkBuddy** account (CN
 ---
 
 ## Third-Party Notices / 第三方声明
-See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Protocol constants, realm endpoints, upstream compatibility rewrites, billing normalization, and encrypted desktop credential parsing are adapted from `sixzjd/dsh-workbuddy-connect` (MIT License).
+See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Protocol constants, realm endpoints, upstream compatibility rewrites, and billing normalization are adapted from `sixzjd/dsh-workbuddy-connect` (MIT License).
 
 ## License / 开源协议
 MIT License — see [LICENSE](LICENSE).

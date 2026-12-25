@@ -364,20 +364,6 @@
     setStatus('loginStatus', '已取消');
   });
 
-  $('importDesktopBtn').addEventListener('click', async () => {
-    try {
-      const res = await callWorker('import-desktop', { region: $('regionSelect').value });
-      if (res.ok) {
-        setStatus('loginStatus', '已导入桌面登录');
-        refreshAll(true);
-      } else {
-        setStatus('loginStatus', res.message || '未找到桌面凭据', true);
-      }
-    } catch (err) {
-      setStatus('loginStatus', err.message, true);
-    }
-  });
-
   $('signOutBtn').addEventListener('click', async () => {
     try {
       await callWorker('sign-out', {});

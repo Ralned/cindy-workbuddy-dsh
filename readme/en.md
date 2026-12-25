@@ -7,6 +7,6 @@ Connect your WorkBuddy account (CN or Global) to Cindy's Model Providers and run
 - Each task starts an isolated loopback OpenAI-compatible shim (`127.0.0.1:0`) protected by a per-process random bearer key and writes a temporary `DSH_HOME` overlay without modifying your global `dsh` config.
 
 ## Getting Started
-1. Open **Settings → Model Providers → WorkBuddy** (or this plugin's settings page) to sign in via browser or import an existing desktop login or access token.
+1. Open **Settings → Model Providers → WorkBuddy** (or this plugin's settings page) to sign in via browser OAuth or provide your own access token.
 2. Check your credits balance and claim daily check-in credits directly from Cindy or by asking: *"Check my WorkBuddy quota and available DeepSeek models."*
 3. Select **WorkBuddy** models in a new Cindy task to run them through your local `dsh --profile acp` container.

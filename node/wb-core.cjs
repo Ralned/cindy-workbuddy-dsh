@@ -356,40 +356,6 @@ function readPlistKey(plistPath, keyName) {
   }
 }
 
-function findDesktopExecutable() {
-  const override = process.env.WORKBUDDY_APP_EXECUTABLE;
-  if (override && override.trim() !== '' && fs.existsSync(override.trim())) {
-    return override.trim();
-  }
-  if (process.platform === 'darwin') {
-    const roots = ['/Applications', path.join(os.homedir(), 'Applications')];
-    for (const root of roots) {
-      for (const name of ['WorkBuddy AI.app', 'WorkBuddy.app']) {
-        const bundle = path.join(root, name);
-        const plist = path.join(bundle, 'Contents', 'Info.plist');
-        if (!fs.existsSync(plist)) continue;
-        const id = readPlistKey(plist, 'CFBundleIdentifier');
-        const execName = readPlistKey(plist, 'CFBundleExecutable');
-        if (!id || !/workbuddy/i.test(id) || !execName) continue;
-        const exe = path.join(bundle, 'Contents', 'MacOS', execName);
-        if (fs.existsSync(exe)) return exe;
-      }
-    }
-  } else if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-    const candidates = [
-      path.join(localAppData, 'Programs', 'WorkBuddy AI', 'WorkBuddy AI.exe'),
-      path.join(localAppData, 'Programs', 'WorkBuddy', 'WorkBuddy.exe'),
-      'C:\\Program Files\\WorkBuddy AI\\WorkBuddy AI.exe',
-      'C:\\Program Files\\WorkBuddy\\WorkBuddy.exe',
-    ];
-    for (const exe of candidates) {
-      if (fs.existsSync(exe)) return exe;
-    }
-  }
-  return undefined;
-}
-
 function resolveChatIdentity(region) {
   const isGlobal = normalizeRegion(region) === 'global';
   let appVersion = isGlobal ? FALLBACK_APP_VERSION : FALLBACK_CN_APP_VERSION;
@@ -1912,141 +1878,6 @@ class WorkBuddyStore {
 }
 
 // ---------------------------------------------------------------------------
-// Optional desktop app credential reader (macOS / Windows / Linux)
-// ---------------------------------------------------------------------------
-
-function isEncryptedFieldWrapper(value) {
-  if (!isObject(value)) return false;
-  const keys = Object.keys(value).sort();
-  return keys.length === 2
-    && keys[0] === '$wbEncrypted'
-    && keys[1] === 'envelope'
-    && value.$wbEncrypted === 1
-    && typeof value.envelope === 'string';
-}
-
-function encodeUint32(value) {
-  const b = Buffer.allocUnsafe(4);
-  b.writeUInt32BE(value);
-  return b;
-}
-
-function encodeLengthPrefixed(value) {
-  const bytes = Buffer.from(value, 'utf8');
-  return Buffer.concat([encodeUint32(bytes.length), bytes]);
-}
-
-function fieldAad(keyId, suite) {
-  if (!/^[0-9a-f]{16}$/u.test(keyId)) throw new Error('workbuddy: envelope keyId malformed');
-  return Buffer.concat([
-    Buffer.from('WB-AAD\0', 'ascii'),
-    Buffer.from([1]),
-    encodeLengthPrefixed('WBEV1'),
-    encodeLengthPrefixed('sym-v1'),
-    encodeUint32(suite),
-    encodeLengthPrefixed(keyId),
-    Buffer.from([2, 0, 0]),
-  ]);
-}
-
-function openEncryptedField(field, key) {
-  const record = JSON.parse(Buffer.from(field.envelope, 'base64').toString('utf8'));
-  const expectedKeyId = crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
-  if (record.keyId !== expectedKeyId) {
-    throw new Error(`workbuddy: encrypted field keyId mismatch (${record.keyId} vs ${expectedKeyId})`);
-  }
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(record.nonce, 'base64'), { authTagLength: 16 });
-  decipher.setAAD(fieldAad(record.keyId, record.suite));
-  decipher.setAuthTag(Buffer.from(record.authTag, 'base64'));
-  return Buffer.concat([decipher.update(Buffer.from(record.ciphertext, 'base64')), decipher.final()]).toString('utf8');
-}
-
-function fetchDesktopAtRestKey(executable) {
-  return new Promise((resolve, reject) => {
-    const source = "try{process.stdout.write(process._linkedBinding('electron_browser_workbuddy_storage').loggerGet())}"
-      + "catch(e){process.exitCode=3;process.stderr.write(String(e&&e.message||e))}";
-    execFile(executable, ['-e', source], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-      timeout: 15_000,
-      windowsHide: true,
-      maxBuffer: 1024 * 1024,
-    }, (error, stdout, stderr) => {
-      if (error) return reject(new Error(stderr.trim() || error.message));
-      try {
-        const parsed = JSON.parse(stdout.trim());
-        if (typeof parsed?.atRestSecretKey !== 'string' || !parsed.atRestSecretKey) {
-          return reject(new Error('atRestSecretKey missing'));
-        }
-        resolve(crypto.createHash('sha256').update(parsed.atRestSecretKey, 'utf8').digest());
-      } catch (e) {
-        reject(e);
-      }
-    });
-  });
-}
-
-function desktopAuthCandidatePaths(region) {
-  const filename = normalizeRegion(region) === 'global' ? 'workbuddy-desktop-ai.info' : 'workbuddy-desktop.info';
-  const envName = normalizeRegion(region) === 'global' ? 'WORKBUDDY_AI_AUTH_FILE' : 'WORKBUDDY_AUTH_FILE';
-  const out = [];
-  if (process.env[envName] && process.env[envName].trim()) out.push(process.env[envName].trim());
-  if (process.platform === 'win32') {
-    const base = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-    out.push(path.join(base, 'CodeBuddyExtension', 'Data', 'Public', 'auth', filename));
-  } else if (process.platform === 'darwin') {
-    out.push(path.join(os.homedir(), 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth', filename));
-  } else {
-    const base = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
-    out.push(path.join(base, 'CodeBuddyExtension', 'Data', 'Public', 'auth', filename));
-  }
-  return out;
-}
-
-async function readDesktopCredential(region) {
-  const targetRegion = normalizeRegion(region);
-  const candidates = desktopAuthCandidatePaths(targetRegion);
-  const filePath = candidates.find((p) => fs.existsSync(p));
-  if (!filePath) return undefined;
-  let parsed;
-  try {
-    parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return undefined;
-  }
-  if (!isObject(parsed)) return undefined;
-  const auth = isObject(parsed.auth) ? parsed.auth : parsed;
-  const account = isObject(parsed.account) ? parsed.account : parsed;
-  let key;
-  const decrypt = async (val) => {
-    if (typeof val === 'string') return val;
-    if (!isEncryptedFieldWrapper(val)) return '';
-    if (!key) {
-      const exe = findDesktopExecutable();
-      if (!exe) throw new Error('检测到加密的 WorkBuddy 桌面凭据，但未找到 WorkBuddy 客户端以解密；请改用网页登录。');
-      key = await fetchDesktopAtRestKey(exe);
-    }
-    return openEncryptedField(val, key);
-  };
-  const accessToken = await decrypt(auth.accessToken);
-  if (!accessToken) return undefined;
-  const refreshToken = await decrypt(auth.refreshToken);
-  const nickname = await decrypt(account.nickname);
-  const domain = optionalString(auth.domain) || (targetRegion === 'global' ? GLOBAL_DOMAIN : 'copilot.tencent.com');
-  return {
-    accessToken,
-    refreshToken: refreshToken || '',
-    expiresAtMs: expiryToMs(auth.expiresAt ?? claimsOf(accessToken)?.exp ?? 0),
-    ...(auth.refreshExpiresAt ? { refreshExpiresAtMs: expiryToMs(auth.refreshExpiresAt) } : {}),
-    domain,
-    region: targetRegion,
-    uid: optionalString(account.uid) || optionalString(claimsOf(accessToken)?.sub) || '',
-    ...(optionalString(account.enterpriseId) ? { enterpriseId: account.enterpriseId } : {}),
-    ...(nickname ? { nickname } : {}),
-    source: 'desktop-import',
-  };
-}
-
-// ---------------------------------------------------------------------------
 // DSH runtime discovery & Cordis patch generator
 // ---------------------------------------------------------------------------
 
@@ -2823,8 +2654,6 @@ module.exports = {
   WorkBuddyUpstreamClient,
   WorkBuddyLoginClient,
   WorkBuddyStore,
-  findDesktopExecutable,
-  readDesktopCredential,
   defaultDshHome,
   findDshRuntime,
   isWindowsBatch,

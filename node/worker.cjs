@@ -6,7 +6,7 @@
  * Handles:
  *  - Cindy Harness account lifecycle: accountStatus, accountLogin, accountLoginCancel, usage
  *  - Agent tools & Settings UI RPCs: wb/status, wb/quota, wb/checkin, wb/models,
- *    wb/dshPatch, wb/harnessState, wb/importDesktop, wb/signOut, wb/saveSettings
+ *    wb/dshPatch, wb/harnessState, wb/signOut, wb/saveSettings
  *
  * stdout carries strictly one JSON-RPC 2.0 message per line; logs go to stderr.
  */
@@ -32,10 +32,10 @@ const inflightUsage = new Map();
 let cachedDsh = { key: null, info: null, at: 0 };
 
 const ACCOUNT_METHODS = [
-  { id: 'browser-cn', label: '国内版浏览器登录', kind: 'browser' },
-  { id: 'browser-global', label: '国际版浏览器登录', kind: 'browser' },
-  { id: 'token-cn', label: '国内版 Access Token', kind: 'secret', secretLabel: 'Access Token' },
-  { id: 'token-global', label: '国际版 Access Token', kind: 'secret', secretLabel: 'Access Token' },
+  { id: 'browser-cn', label: '国内登录', kind: 'browser' },
+  { id: 'browser-global', label: '国际登录', kind: 'browser' },
+  { id: 'token-cn', label: '国内令牌', kind: 'secret', secretLabel: 'Access Token（国内版）' },
+  { id: 'token-global', label: '国际令牌', kind: 'secret', secretLabel: 'Access Token（国际版）' },
 ];
 
 const path = require('node:path');
@@ -471,18 +471,6 @@ async function handleCheckIn(params = {}) {
   return { ok: true, region: core.realmOf(cred), result };
 }
 
-async function handleImportDesktop(params = {}) {
-  const region = core.normalizeRegion(params.region || loadSettings().region);
-  const cred = await core.readDesktopCredential(region);
-  if (!cred) {
-    return { ok: false, message: `未找到本机 WorkBuddy ${region === 'global' ? 'AI' : 'CN'} 桌面客户端登录凭据，请改用浏览器登录。` };
-  }
-  const store = getStore(params.accountDir);
-  store.save(cred);
-  writeUsageCache(params.accountDir, { fingerprint: null, updatedAt: 0 });
-  return { ok: true, account: store.identitySummary(cred) };
-}
-
 async function handleDispatch(request) {
   const method = request.method;
   const params = request.params || {};
@@ -575,8 +563,6 @@ async function handleDispatch(request) {
     }
     case 'wb/harnessState':
       return buildHarnessState(params);
-    case 'wb/importDesktop':
-      return handleImportDesktop(params);
     case 'wb/signOut': {
       const store = getStore(params.accountDir);
       store.clear();

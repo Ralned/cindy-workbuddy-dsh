@@ -189,7 +189,6 @@ if (bc) {
         'checkin': 'wb/checkin',
         'get-models': 'wb/models',
         'get-patch': 'wb/dshPatch',
-        'import-desktop': 'wb/importDesktop',
         'sign-out': 'wb/signOut',
         'start-login': 'wb/startLogin',
         'cancel-login': 'wb/cancelLogin',
@@ -205,8 +204,8 @@ if (bc) {
         reply(false, null, res.message);
         return;
       }
-      if (payload.type === 'import-desktop' || payload.type === 'sign-out') {
-        await publishHarnesses({ refresh: payload.type === 'import-desktop' });
+      if (payload.type === 'sign-out') {
+        await publishHarnesses({ refresh: false });
       }
       reply(true, res.result);
     } catch (err) {
