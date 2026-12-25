@@ -20,7 +20,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const core = require('./wb-core.cjs');
 
 function log(msg) {
@@ -57,7 +57,19 @@ function safeSymlink(target, linkPath, isDir) {
       ? (isDir ? 'junction' : 'file')
       : (isDir ? 'dir' : 'file');
     fs.symlinkSync(target, linkPath, type);
+    return;
   } catch (err) {
+    // On Windows without Developer Mode / Admin privileges, file symlinks fail with EPERM.
+    // Use copyFileSync (never hardlink) so writes inside the overlay cannot mutate real user files.
+    if (!isDir) {
+      try {
+        fs.copyFileSync(target, linkPath);
+        return;
+      } catch (copyErr) {
+        log(`file copy skipped (${path.basename(target)}): ${copyErr.message}`);
+        return;
+      }
+    }
     log(`symlink skipped (${path.basename(target)}): ${err.message}`);
   }
 }
@@ -268,16 +280,37 @@ async function main() {
     region,
   });
 
-  const { tmpHome } = createTempDshOverlay(dsh.dshHome, patchYaml);
-  log(`started loopback shim at ${shim.baseUrl} using dsh (${dsh.source}: ${dsh.command})`);
+  // Prefer official `dsh --profile acp --patch <tmpPatchFile>` when supported:
+  //  - Works cleanly without altering DSH_HOME or overriding launcher scripts.
+  //  - Zero symlinks or file copies (avoids Windows file-symlink EPERM errors).
+  // Fall back to a temporary DSH_HOME overlay only for older dsh builds without `--patch`.
+  const supportsPatchFlag = core.detectDshSupportsPatchFlag(dsh);
+  let tmpCleanupDir = null;
+  let childArgs;
+  let extraEnv;
 
-  const childEnv = core.buildDshChildEnv(dsh, {
-    DSH_HOME: tmpHome,
-    WORKBUDDY_SHIM_KEY: shim.secret,
-  });
+  if (supportsPatchFlag) {
+    tmpCleanupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-wb-patch-'));
+    const patchFile = path.join(tmpCleanupDir, 'workbuddy.patch.yml');
+    fs.writeFileSync(patchFile, patchYaml, { mode: 0o600 });
+    childArgs = [...(dsh.argsPrefix || []), '--profile', 'acp', '--patch', patchFile];
+    extraEnv = { WORKBUDDY_SHIM_KEY: shim.secret };
+    log(`started loopback shim at ${shim.baseUrl} using dsh --patch (${dsh.source}: ${dsh.command})`);
+  } else {
+    const { tmpHome } = createTempDshOverlay(dsh.dshHome, patchYaml);
+    tmpCleanupDir = tmpHome;
+    childArgs = [...(dsh.argsPrefix || []), '--profile', 'acp'];
+    extraEnv = {
+      DSH_HOME: tmpHome,
+      WORKBUDDY_SHIM_KEY: shim.secret,
+    };
+    log(`started loopback shim at ${shim.baseUrl} using dsh overlay (${dsh.source}: ${dsh.command})`);
+  }
 
-  const childArgs = [...(dsh.argsPrefix || []), '--profile', 'acp'];
-  const child = spawn(dsh.command, childArgs, {
+  const childEnv = core.buildDshChildEnv(dsh, extraEnv);
+  const spawnSpec = core.resolveSpawnSpec(dsh.command, childArgs);
+  const child = spawn(spawnSpec.command, spawnSpec.args, {
+    ...spawnSpec.options,
     cwd: process.cwd(),
     env: childEnv,
     stdio: ['pipe', 'pipe', 'inherit'],
@@ -294,12 +327,26 @@ async function main() {
     shuttingDown = true;
     exitCode = typeof code === 'number' ? code : 1;
     try {
-      if (!child.killed) child.kill('SIGTERM');
+      if (!child.killed && child.pid) {
+        if (process.platform === 'win32' && core.isWindowsBatch(dsh.command)) {
+          try {
+            execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
+              stdio: 'ignore',
+              windowsHide: true,
+              timeout: 3000,
+            });
+          } catch {
+            child.kill();
+          }
+        } else {
+          child.kill('SIGTERM');
+        }
+      }
     } catch {
       // Ignore kill errors.
     }
     shim.close().catch(() => {}).finally(() => {
-      cleanupTempDir(tmpHome);
+      cleanupTempDir(tmpCleanupDir);
       process.stdout.write('', () => process.exit(exitCode));
     });
   }
@@ -402,7 +449,7 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     shim.close().catch(() => {}).finally(() => {
-      cleanupTempDir(tmpHome);
+      cleanupTempDir(tmpCleanupDir);
       process.stdout.write('', () => process.exit(finalCode));
     });
   });

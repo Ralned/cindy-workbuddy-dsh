@@ -2060,16 +2060,52 @@ function cindyDshConfigDir() {
   return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'cindy-dsh');
 }
 
-function defaultDshHome() {
-  if (process.env.DSH_HOME && process.env.DSH_HOME.trim()) return process.env.DSH_HOME.trim();
-  if (process.platform === 'win32') {
-    const desktopHome = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'dsh-desktop', 'harness');
-    if (fs.existsSync(desktopHome)) return desktopHome;
-  } else if (process.platform === 'darwin') {
-    const desktopHome = path.join(os.homedir(), 'Library', 'Application Support', 'dsh-desktop', 'harness');
-    if (fs.existsSync(desktopHome)) return desktopHome;
+function isWindowsBatch(filePath, platform = process.platform) {
+  return platform === 'win32' && /\.(?:cmd|bat)$/i.test(String(filePath || ''));
+}
+
+function quoteCmdArg(arg) {
+  const s = String(arg);
+  if (s === '') return '""';
+  return /[\s&()^|<>"]/u.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function resolveSpawnSpec(command, args = [], platform = process.platform) {
+  if (isWindowsBatch(command, platform)) {
+    const comspec = process.env.ComSpec || 'cmd.exe';
+    const inner = [quoteCmdArg(command), ...args.map(quoteCmdArg)].join(' ');
+    return {
+      command: comspec,
+      args: ['/d', '/s', '/c', `"${inner}"`],
+      options: { windowsVerbatimArguments: true },
+    };
   }
-  return path.join(os.homedir(), '.dsh');
+  return { command, args, options: {} };
+}
+
+function defaultDshHome(runtimeCommand) {
+  const home = os.homedir();
+  // 1. If a specific dsh binary/launcher lives inside a `<home>/bin/` directory
+  //    that owns a `profiles/` tree, derive that home directory generically.
+  if (runtimeCommand && typeof runtimeCommand === 'string') {
+    const dir = path.dirname(runtimeCommand);
+    if (path.basename(dir).toLowerCase() === 'bin') {
+      const parent = path.dirname(dir);
+      if (fs.existsSync(path.join(parent, 'profiles', 'acp')) || fs.existsSync(path.join(parent, 'profiles'))) {
+        return parent;
+      }
+    }
+  }
+  // 2. Standard environment variable.
+  if (process.env.DSH_HOME && process.env.DSH_HOME.trim()) return process.env.DSH_HOME.trim();
+  // 3. Official DSH Desktop harness dir or default ~/.dsh.
+  const desktopHome = process.platform === 'win32'
+    ? path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'dsh-desktop', 'harness')
+    : (process.platform === 'darwin'
+      ? path.join(home, 'Library', 'Application Support', 'dsh-desktop', 'harness')
+      : '');
+  if (desktopHome && fs.existsSync(desktopHome)) return desktopHome;
+  return path.join(home, '.dsh');
 }
 
 function readCindyDshPathJson() {
@@ -2154,15 +2190,18 @@ function findDshDesktopAsarRuntime() {
 function findDshRuntime(customPath) {
   const saved = customPath || readJsonFile(settingsFilePath())?.dshPath || '';
   if (saved && fs.existsSync(saved)) {
-    return { available: true, source: 'custom', command: saved, argsPrefix: [], dshHome: defaultDshHome() };
+    const dshHome = defaultDshHome(saved);
+    return { available: true, source: 'custom', command: saved, argsPrefix: [], dshHome };
   }
   const cindyChosen = readCindyDshPathJson();
   if (cindyChosen) {
-    return { available: true, source: 'dsh-acp', command: cindyChosen, argsPrefix: [], dshHome: defaultDshHome() };
+    const dshHome = defaultDshHome(cindyChosen);
+    return { available: true, source: 'dsh-acp', command: cindyChosen, argsPrefix: [], dshHome };
   }
   const fromPath = lookupOnPath('dsh');
   if (fromPath) {
-    return { available: true, source: 'path', command: fromPath, argsPrefix: [], dshHome: defaultDshHome() };
+    const dshHome = defaultDshHome(fromPath);
+    return { available: true, source: 'path', command: fromPath, argsPrefix: [], dshHome };
   }
   const desktop = findDshDesktopAsarRuntime();
   if (desktop) {
@@ -2172,7 +2211,7 @@ function findDshRuntime(customPath) {
       command: desktop.executable,
       argsPrefix: [desktop.binJs],
       electronRunAsNode: true,
-      dshHome: defaultDshHome(),
+      dshHome: defaultDshHome(desktop.executable),
     };
   }
   return {
@@ -2226,7 +2265,9 @@ function detectDshVersion(runtime) {
   try {
     const env = buildDshChildEnv(runtime);
     const args = [...(runtime.argsPrefix || []), '--version'];
-    const out = execFileSync(runtime.command, args, {
+    const spec = resolveSpawnSpec(runtime.command, args);
+    const out = execFileSync(spec.command, spec.args, {
+      ...spec.options,
       encoding: 'utf8',
       timeout: 5000,
       windowsHide: true,
@@ -2237,6 +2278,26 @@ function detectDshVersion(runtime) {
     return line ? line.slice(0, 64) : undefined;
   } catch {
     return undefined;
+  }
+}
+
+function detectDshSupportsPatchFlag(runtime) {
+  if (!runtime || !runtime.available || !runtime.command) return false;
+  try {
+    const env = buildDshChildEnv(runtime);
+    const args = [...(runtime.argsPrefix || []), '--help'];
+    const spec = resolveSpawnSpec(runtime.command, args);
+    const out = execFileSync(spec.command, spec.args, {
+      ...spec.options,
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+      env,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return /(?:^|\s)--patch\b/m.test(String(out || ''));
+  } catch {
+    return false;
   }
 }
 
@@ -2766,8 +2827,11 @@ module.exports = {
   readDesktopCredential,
   defaultDshHome,
   findDshRuntime,
+  isWindowsBatch,
+  resolveSpawnSpec,
   buildDshChildEnv,
   detectDshVersion,
+  detectDshSupportsPatchFlag,
   loadCachedCatalog,
   saveCachedCatalog,
   parseSecretTokenInput,
