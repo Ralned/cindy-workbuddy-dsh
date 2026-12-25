@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>WorkBuddy</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 8px 10px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 12px;
+      line-height: 1.4;
+      color: var(--text-primary, inherit);
+    }
+    .card {
+      padding: 10px;
+      border: 1px solid var(--border-default, rgba(128, 128, 128, 0.22));
+      border-radius: 9px;
+      background: var(--surface-subtle, rgba(128, 128, 128, 0.04));
+      margin-bottom: 8px;
+    }
+    .card:last-child { margin-bottom: 0; }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .inline {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .title {
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .credits-big {
+      font-weight: 600;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+    .muted {
+      color: var(--text-secondary, rgba(128, 128, 128, 0.85));
+      font-size: 11px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      border: 1px solid var(--border-default, rgba(128, 128, 128, 0.25));
+    }
+    .badge.ok { border-color: rgba(34, 197, 94, 0.45); color: #16a34a; }
+    .badge.warn { border-color: rgba(245, 158, 11, 0.45); color: #d97706; }
+    button, select, input[type="text"] {
+      font: inherit;
+      font-size: 11px;
+      border-radius: 6px;
+      border: 1px solid var(--border-default, rgba(128, 128, 128, 0.3));
+      background: var(--surface, rgba(128, 128, 128, 0.08));
+      color: var(--text-primary, inherit);
+      padding: 3px 8px;
+    }
+    button { cursor: pointer; white-space: nowrap; }
+    button.primary {
+      background: var(--accent, #2563eb);
+      color: var(--accent-foreground, #ffffff);
+      border-color: var(--accent, #2563eb);
+      font-weight: 500;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .pkg-list {
+      margin-top: 7px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .pkg-row {
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+    }
+    .pkg-bar {
+      height: 5px;
+      border-radius: 999px;
+      background: var(--border-default, rgba(128, 128, 128, 0.22));
+      overflow: hidden;
+      min-width: 60px;
+    }
+    .pkg-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: #22c55e;
+    }
+    .pkg-fill.low { background: #f59e0b; }
+    .pkg-fill.empty { background: #ef4444; }
+    .status-msg {
+      margin-top: 5px;
+      font-size: 11px;
+      color: var(--text-secondary, rgba(128, 128, 128, 0.9));
+    }
+    details {
+      margin-top: 6px;
+      border-top: 1px solid var(--border-default, rgba(128, 128, 128, 0.16));
+      padding-top: 6px;
+    }
+    summary {
+      cursor: pointer;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-secondary, rgba(128, 128, 128, 0.9));
+      user-select: none;
+    }
+    .field { margin-top: 6px; }
+    .field label {
+      display: block;
+      font-size: 11px;
+      margin-bottom: 3px;
+      color: var(--text-secondary, rgba(128, 128, 128, 0.88));
+    }
+    .field input[type="text"] { width: 100%; }
+    .model-list {
+      margin-top: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      max-height: 160px;
+      overflow-y: auto;
+    }
+    .model-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 3px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--border-default, rgba(128, 128, 128, 0.14));
+      font-size: 11px;
+    }
+    pre.patch {
+      margin: 6px 0 0 0;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border-default, rgba(128, 128, 128, 0.2));
+      background: var(--surface, rgba(0, 0, 0, 0.04));
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="row">
+      <div class="inline">
+        <span id="accountBadge" class="badge warn">--</span>
+        <span id="accountDetail" class="title">检测中…</span>
+        <span id="creditsVal" class="credits-big"></span>
+      </div>
+      <div class="inline">
+        <button id="refreshQuotaBtn">刷新</button>
+        <button id="checkInBtn">签到</button>
+        <button id="openProviderBtn" class="primary" hidden>管理账号</button>
+      </div>
+    </div>
+
+    <div id="accountSelectWrap" class="inline" style="margin-top:6px" hidden>
+      <span class="muted">切换账号</span>
+      <select id="accountSelect"></select>
+    </div>
+
+    <div id="pkgList" class="pkg-list" hidden></div>
+    <div id="quotaDetail" class="status-msg" hidden></div>
+    <div id="providerHint" class="status-msg" hidden>请前往「设置 → 模型供应商 → WorkBuddy」添加或管理账号。</div>
+
+    <div id="quickLoginRow" class="inline" style="margin-top:7px" hidden>
+      <button id="loginCnBtn" class="primary">国内版登录</button>
+      <button id="loginGlobalBtn">国际版登录</button>
+      <button id="importDesktopBtn">桌面版导入</button>
+      <button id="cancelLoginBtn" hidden>取消</button>
+    </div>
+    <div id="loginStatus" class="status-msg" hidden></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div class="inline">
+        <span id="dshBadge" class="badge warn">--</span>
+        <select id="regionSelect" title="默认区域">
+          <option value="cn">CN 国内版</option>
+          <option value="global">Global 国际版</option>
+        </select>
+        <label class="inline" style="font-size:11px;cursor:pointer">
+          <input id="onlyDeepSeekInput" type="checkbox" style="margin:0">
+          <span>仅 DeepSeek</span>
+        </label>
+      </div>
+      <div class="inline">
+        <button id="saveSettingsBtn" class="primary">保存</button>
+      </div>
+    </div>
+    <div id="settingsStatus" class="status-msg" hidden></div>
+
+    <details>
+      <summary id="modelsSummary">模型列表与 cordis.patch.yml</summary>
+      <div class="inline" style="margin-top:6px">
+        <button id="refreshModelsBtn">刷新模型</button>
+        <button id="copyPatchBtn">复制 DeepSeek 配置</button>
+      </div>
+      <div id="modelsList" class="model-list"></div>
+      <pre id="patchPreview" class="patch" hidden></pre>
+    </details>
+
+    <details>
+      <summary>高级（dsh 路径 / 账号操作）</summary>
+      <div id="dshDetail" class="muted" style="margin-top:5px">检测中…</div>
+      <div class="field">
+        <label for="dshPathInput">自定义 dsh 路径（留空自动检测）</label>
+        <input id="dshPathInput" type="text" placeholder="留空自动查找 cindy-dsh / PATH / DSH Desktop">
+      </div>
+      <div class="inline" style="margin-top:6px">
+        <button id="signOutBtn" hidden>退出默认账号</button>
+      </div>
+    </details>
+  </div>
+
+  <script src="/settings.js"></script>
+</body>
+</html>

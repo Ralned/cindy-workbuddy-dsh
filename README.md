@@ -1,0 +1,67 @@
+# workbuddy-dsh
+
+[中文](#中文说明) | [English](#english)
+
+---
+
+## 中文说明
+
+一个用于 [Cindy](https://cindy.app) 的插件：将 **WorkBuddy** 账号（国内版 CN / 国际版 AI）与积分额度接入 Cindy「设置 → 模型供应商」，并支持在本机 **DeepSeek Harness (`dsh`)** 容器（`--profile acp`）中运行 WorkBuddy 的 DeepSeek-V4.1-Flash、DeepSeek-V4-Pro 等模型。
+
+### 功能特性
+- **原生模型供应商接入**：直接出现在 Cindy「设置 → 模型供应商 → WorkBuddy」，支持国内版 / 国际版浏览器 OAuth 登录与 Access Token 导入。
+- **总积分上报与防误判**：只向 Cindy 上报合并后的单条总积分窗口（`总积分 remaining/total`），避免子积分包耗尽（例如基础包 `0/500`、奖励包仍有余额）导致调度器误判为「余额不足」。
+- **隔离的本地 DSH ACP 桥接**：每次会话自动启动 `127.0.0.1:0` 临时 OpenAI 兼容转发服务（每进程随机 Bearer 密钥），并用临时 `DSH_HOME` 叠加层软链保留你原有的 `acp` profile 插件，**不改写全局 `~/.dsh` 配置**。
+- **内置 Agent 工具**：
+  - `workbuddy_status` — 查看登录状态、本机 `dsh` 路径与版本号、模型缓存统计
+  - `workbuddy_quota` — 实时查询积分余额与今日签到状态
+  - `workbuddy_checkin` — 执行每日签到领取免费积分
+  - `workbuddy_models` — 列出可用模型、积分倍率、上下文窗口与思考强度档位
+  - `workbuddy_dsh_config` — 生成适用于 `dsh` 的 `cordis.patch.yml` 配置片段
+- **紧凑设置页**：自适应高度、适配深浅主题，内置总积分进度条、签到、`dsh` 检测、`仅 DeepSeek` 筛选及默认折叠的模型列表与配置片段预览。
+
+### 使用要求
+- Cindy Desktop `0.1.206+`
+- WorkBuddy 账号（`workbuddy.cn` 或 `workbuddy.ai`）
+- 本机已安装 DeepSeek Harness (`dsh`) CLI 或 DSH Desktop（支持 macOS / Windows / Linux）
+
+### 隐私与安全
+- **零外部 npm 依赖**，仅使用 Node.js 内置模块。
+- 登录凭据仅保存在本机插件数据目录（支持 `--cindy-account-dir` 多账号严格隔离），请求仅发往 WorkBuddy 官方接口。
+- 暂未支持远程工作区 / 访客分享 / `hostToolsOnly` 工具限制模式，传入对应参数时会明确拒绝启动。
+
+---
+
+## English
+
+A [Cindy](https://cindy.app) plugin that connects your **WorkBuddy** account (CN / Global) and credits quota to Cindy's **Model Providers**, and runs WorkBuddy models—including **DeepSeek-V4.1-Flash** and **DeepSeek-V4-Pro**—inside your local **DeepSeek Harness (`dsh`)** runtime (`--profile acp`).
+
+### Features
+- **Cindy Model Provider Integration**: Appears directly under **Settings → Model Providers → WorkBuddy** with browser OAuth login (CN & Global) and Access Token import.
+- **Total Credits Quota Reporting**: Reports a single combined total-credits window (`总积分 remaining/total`) so exhausted sub-packages (such as a `0/500` base plan while bonus credits remain) never block model calls.
+- **Isolated Local DSH ACP Bridge**: Launches `dsh --profile acp` via a per-process ephemeral loopback OpenAI-compatible shim (`127.0.0.1:0` with a random bearer key) and a temporary `DSH_HOME` overlay that symlinks your existing `acp` profile plugins without modifying global `~/.dsh` config.
+- **Cindy Agent Tools**:
+  - `workbuddy_status` — login state, detected `dsh` executable/version, model catalog stats
+  - `workbuddy_quota` — live credits balance & daily check-in status
+  - `workbuddy_checkin` — claim daily check-in credits
+  - `workbuddy_models` — list available models with credit multipliers & reasoning efforts
+  - `workbuddy_dsh_config` — generate a `cordis.patch.yml` snippet for `dsh`
+- **Compact Settings UI**: Adaptive-height Light/Dark themed settings page with quota progress bar, daily check-in, `dsh` detection, `Only DeepSeek` filter, and collapsible model list & config snippet preview.
+
+### Requirements
+- Cindy Desktop `0.1.206+`
+- WorkBuddy account (`workbuddy.cn` or `workbuddy.ai`)
+- Local DeepSeek Harness (`dsh`) CLI or DSH Desktop installation (macOS / Windows / Linux)
+
+### Privacy & Security
+- **Zero external npm dependencies** (Node.js built-ins only).
+- Credentials are stored locally per account directory (`--cindy-account-dir` supported for strict multi-account isolation) and are sent only to official WorkBuddy endpoints.
+- Remote/guest workspace and `hostToolsOnly` flags are refused until built-in tool stripping is guaranteed.
+
+---
+
+## Third-Party Notices / 第三方声明
+See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Protocol constants, realm endpoints, upstream compatibility rewrites, billing normalization, and encrypted desktop credential parsing are adapted from `sixzjd/dsh-workbuddy-connect` (MIT License).
+
+## License / 开源协议
+MIT License — see [LICENSE](LICENSE).

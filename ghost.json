@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.206",
+  "id": "workbuddy-dsh",
+  "name": "WorkBuddy",
+  "icon": "assets/icon.png",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "description": "将 WorkBuddy 额度与模型接入 Cindy 模型供应商，并支持在本机 DeepSeek Harness (dsh) 中运行 DeepSeek 等模型。",
+  "whenToUse": "用户询问 WorkBuddy 积分额度、每日签到、可用模型（如 DeepSeek-V4.1-Flash、DeepSeek-V4-Pro）或想在 DeepSeek Harness (dsh) 中运行 WorkBuddy 模型时",
+  "readme": {
+    "en": "readme/en.md",
+    "zh-CN": "readme/zh-CN.md"
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json"
+  },
+  "settingsHtml": "settings.html",
+  "tools": [
+    {
+      "name": "workbuddy_status",
+      "description": "查看 WorkBuddy 账号登录状态、本机 DeepSeek Harness (dsh) 运行环境检测结果与缓存模型数量。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "string",
+            "enum": ["cn", "global"],
+            "description": "可选：指定查看的区域（cn 或 global）。"
+          },
+          "refresh_dsh": {
+            "type": "boolean",
+            "description": "是否重新扫描本机 dsh 可执行文件与版本号。"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "workbuddy_quota",
+      "description": "查询 WorkBuddy 剩余积分余额、各额度包窗口以及今日签到状态。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "force": {
+            "type": "boolean",
+            "description": "是否跳过短缓存并立即请求 WorkBuddy 计费接口。"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "workbuddy_checkin",
+      "description": "为当前已登录的 WorkBuddy 账号执行每日签到，领取免费积分。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "workbuddy_models",
+      "description": "列出 WorkBuddy 可用模型，包括积分倍率、免费/付费标签、上下文窗口和思考强度档位。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "string",
+            "enum": ["cn", "global"],
+            "description": "可选：指定区域（cn 或 global），默认使用当前登录账号区域。"
+          },
+          "filter": {
+            "type": "string",
+            "description": "可选：按关键字筛选模型（例如 deepseek 或 glm）。"
+          },
+          "refresh": {
+            "type": "boolean",
+            "description": "是否从 WorkBuddy 实时拉取最新模型列表。"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "workbuddy_dsh_config",
+      "description": "生成可在 DeepSeek Harness (dsh) 中运行 WorkBuddy DeepSeek 等模型的 cordis.patch.yml 配置片段。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "string",
+            "enum": ["cn", "global"],
+            "description": "可选：指定区域（cn 或 global）。"
+          },
+          "only_deepseek": {
+            "type": "boolean",
+            "description": "是否仅包含 DeepSeek 系列模型（默认 true）。"
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["update", "insert"],
+            "description": "Cordis 补丁模式：update（更新已有 llm-pi-ai）或 insert（新增 llm-pi-ai）。"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ],
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 120,
+    "entries": ["node/wb-dsh-acp.cjs"]
+  },
+  "harnesses": [
+    {
+      "id": "workbuddy",
+      "name": "WorkBuddy",
+      "description": "接入 WorkBuddy 额度与模型，并通过本机 DeepSeek Harness (dsh) 运行 DeepSeek 等模型。",
+      "protocol": "acp",
+      "entry": "node/wb-dsh-acp.cjs",
+      "standaloneProvider": true,
+      "locales": {
+        "en": {
+          "name": "WorkBuddy",
+          "description": "Use WorkBuddy quota and models (including DeepSeek) inside DeepSeek Harness (dsh)."
+        },
+        "zh-CN": {
+          "name": "WorkBuddy",
+          "description": "接入 WorkBuddy 额度与模型，并通过本机 DeepSeek Harness (dsh) 运行 DeepSeek 等模型。"
+        }
+      }
+    }
+  ]
+}

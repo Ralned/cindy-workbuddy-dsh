@@ -1,0 +1,57 @@
+{
+  "name": "WorkBuddy",
+  "description": "Connect WorkBuddy quota and models to Cindy Model Providers and run WorkBuddy DeepSeek models inside your local DeepSeek Harness (dsh) runtime.",
+  "whenToUse": "When the user asks about WorkBuddy quota, credits, daily check-in, available WorkBuddy models (including DeepSeek-V4.1-Flash and DeepSeek-V4-Pro), or running WorkBuddy models in DeepSeek Harness (dsh).",
+  "tools": {
+    "workbuddy_status": {
+      "description": "Check WorkBuddy account login state, detected local DeepSeek Harness (dsh) runtime, and cached model catalog count.",
+      "parameters": {
+        "/properties/region": {
+          "description": "Optional WorkBuddy region to inspect (cn or global)."
+        },
+        "/properties/refresh_dsh": {
+          "description": "Re-scan the local dsh executable and version instead of using the cached result."
+        }
+      }
+    },
+    "workbuddy_quota": {
+      "description": "Fetch WorkBuddy credits balance, package quota windows, and daily check-in status.",
+      "parameters": {
+        "/properties/force": {
+          "description": "Bypass the short cache and query WorkBuddy billing endpoints immediately."
+        }
+      }
+    },
+    "workbuddy_checkin": {
+      "description": "Perform the WorkBuddy daily check-in to claim free daily credits for the signed-in account."
+    },
+    "workbuddy_models": {
+      "description": "List available WorkBuddy models with credit multipliers, free/paid tags, context windows, and reasoning efforts.",
+      "parameters": {
+        "/properties/region": {
+          "description": "WorkBuddy region (cn or global). Defaults to the signed-in account region."
+        },
+        "/properties/filter": {
+          "description": "Optional filter keyword such as 'deepseek' or 'glm'."
+        },
+        "/properties/refresh": {
+          "description": "Fetch the live model catalog from WorkBuddy instead of using the cached list."
+        }
+      }
+    },
+    "workbuddy_dsh_config": {
+      "description": "Generate a cordis.patch.yml snippet for running WorkBuddy DeepSeek (and other) models inside DeepSeek Harness (dsh).",
+      "parameters": {
+        "/properties/region": {
+          "description": "WorkBuddy region (cn or global)."
+        },
+        "/properties/only_deepseek": {
+          "description": "Include only DeepSeek models in the generated patch (default true)."
+        },
+        "/properties/mode": {
+          "description": "Cordis patch mode: 'update' patches an existing llm-pi-ai row; 'insert' adds a new llm-pi-ai row."
+        }
+      }
+    }
+  }
+}
