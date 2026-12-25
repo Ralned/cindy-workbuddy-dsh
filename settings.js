@@ -235,12 +235,39 @@
     }
   }
 
-  async function refreshAll(refreshModels = false) {
+  async function wakeBackground() {
     try {
-      const status = await callWorker('get-status', {
-        force: false,
-        ...(activeAccountDir ? { accountDir: activeAccountDir } : {}),
-      });
+      await fetch('/wake', { method: 'POST' });
+    } catch {
+      // Older hosts may not expose /wake; ignore quietly.
+    }
+  }
+
+  async function refreshAll(refreshModels = false) {
+    let status = null;
+    try {
+      // Wake the on-demand background sandbox (`main.js`) if it is currently sleeping
+      // (for example right after an app restart or plugin update).
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          status = await callWorker('get-status', {
+            force: false,
+            ...(activeAccountDir ? { accountDir: activeAccountDir } : {}),
+          }, attempt === 0 ? 4000 : 12000);
+          break;
+        } catch (err) {
+          if (attempt === 0) {
+            await wakeBackground();
+            await new Promise((r) => setTimeout(r, 400));
+            continue;
+          }
+          if (attempt === 1) {
+            await new Promise((r) => setTimeout(r, 800));
+            continue;
+          }
+          throw err;
+        }
+      }
       renderStatus(status);
       if (status.signedIn && !status.lastQuota) {
         callWorker('refresh-quota', {
@@ -254,7 +281,9 @@
       });
       renderModels(models);
     } catch (err) {
-      setStatus('quotaDetail', err.message, true);
+      setBadge('accountBadge', '未连接', false);
+      $('accountDetail').textContent = '插件后台未响应';
+      setStatus('quotaDetail', `${err.message}（可关闭重开此页面重试）`, true);
     }
   }
 
@@ -452,5 +481,7 @@
   });
 
   probeOpenSettings();
-  loadKv().then(() => refreshAll(false));
+  wakeBackground().finally(() => {
+    loadKv().then(() => refreshAll(false));
+  });
 })();
