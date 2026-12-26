@@ -20,6 +20,13 @@
   - `workbuddy_dsh_config` — 生成适用于 `dsh` 的 `cordis.patch.yml` 配置片段
 - **紧凑设置页**：自适应高度、适配深浅主题，内置总积分进度条、签到、`dsh` 检测、`仅 DeepSeek` 筛选及默认折叠的模型列表与配置片段预览。
 
+### 界面截图
+> 以下截图由本插件真实设置页配合脱敏示例数据渲染。
+
+![WorkBuddy 设置页（已连接）](screenshots/settings.png)
+
+![WorkBuddy 设置页（登录入口）](screenshots/settings-login.png)
+
 ### 使用要求
 - Cindy Desktop `0.1.206+`
 - WorkBuddy 账号（`workbuddy.cn` 或 `workbuddy.ai`）
@@ -53,6 +60,13 @@ A [Cindy](https://cindy.app) plugin that connects your **WorkBuddy** account (CN
   - `workbuddy_models` — list available models with credit multipliers & reasoning efforts
   - `workbuddy_dsh_config` — generate a `cordis.patch.yml` snippet for `dsh`
 - **Compact Settings UI**: Adaptive-height Light/Dark themed settings page with quota progress bar, daily check-in, `dsh` detection, `Only DeepSeek` filter, and collapsible model list & config snippet preview.
+
+### Screenshots
+> Rendered from the real plugin settings UI with sanitized sample data.
+
+![WorkBuddy Settings (Connected)](screenshots/settings.png)
+
+![WorkBuddy Settings (Login)](screenshots/settings-login.png)
 
 ### Requirements
 - Cindy Desktop `0.1.206+`
