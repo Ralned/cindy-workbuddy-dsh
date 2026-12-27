@@ -11,8 +11,11 @@
  *    profile plugins/dependencies and writes a managed cordis.patch.yml ONLY inside
  *    that temp directory — never modifying the user's global DSH config.
  *  - Honors `--cindy-account-dir <path>` strictly without falling back to default login.
- *  - Refuses `--cindy-remote-workspace`, `--cindy-guest-workspace`, and
- *    `--cindy-host-tools-only` until built-in tool stripping is guaranteed.
+ *  - Supports `--cindy-remote-workspace` by disabling all non-allowlisted dsh plugins
+ *    via `--patch`, re-verifying via `--dump-config`, running in an isolated empty cwd,
+ *    blocking non-HTTP MCP servers, enforcing MCP-only tool calls at runtime, and
+ *    restoring `cindy_exec` tool names/kinds/rawInput for Cindy approval cards.
+ *  - Refuses `--cindy-guest-workspace` and `--cindy-host-tools-only`.
  *  - Waits for child stdout `close` (flushed) before closing the shim and exiting.
  */
 
@@ -167,6 +170,133 @@ function cleanupTempDir(dir) {
   }
 }
 
+const CINDY_EXEC_PREFIX = 'mcp__cindy_exec__';
+const CINDY_EXEC_TOOL_KINDS = Object.freeze({
+  Read: 'read',
+  Write: 'edit',
+  Edit: 'edit',
+  NotebookEdit: 'edit',
+  Bash: 'execute',
+  BashOutput: 'execute',
+  KillShell: 'execute',
+  WebFetch: 'fetch',
+});
+const MAX_TRACKED_TOOL_CALLS = 500;
+
+function parseRemoteMcpToolName(name) {
+  if (typeof name !== 'string' || !name.startsWith('mcp__')) return null;
+  if (name.startsWith(CINDY_EXEC_PREFIX)) {
+    const toolName = name.slice(CINDY_EXEC_PREFIX.length);
+    if (!toolName) return null;
+    return { serverName: 'cindy_exec', toolName };
+  }
+  const match = /^mcp__[A-Za-z0-9_-]+__(.+)$/.exec(name);
+  if (!match || !match[1]) return null;
+  return { serverName: 'other', toolName: match[1] };
+}
+
+function trackRemoteToolCall(store, toolCallId, info) {
+  if (!toolCallId) return;
+  if (store.size >= MAX_TRACKED_TOOL_CALLS) {
+    const oldest = store.keys().next().value;
+    if (oldest !== undefined) store.delete(oldest);
+  }
+  store.set(toolCallId, info);
+}
+
+function transformRemoteToolUpdate(update, remoteToolCalls) {
+  if (!update || (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update')) {
+    return { ok: true, changed: false };
+  }
+  let changed = false;
+  if (typeof update.title === 'string' && update.title.length > 0) {
+    const parsed = parseRemoteMcpToolName(update.title);
+    if (!parsed) {
+      return {
+        ok: false,
+        reason: `remoteWorkspace 安全拦截：检测到非 MCP 内置工具调用 "${update.title}"`,
+      };
+    }
+    if (parsed.serverName === 'cindy_exec') {
+      update.title = parsed.toolName;
+      const mappedKind = CINDY_EXEC_TOOL_KINDS[parsed.toolName];
+      if (mappedKind && (!update.kind || update.kind === 'other')) {
+        update.kind = mappedKind;
+      }
+      changed = true;
+      trackRemoteToolCall(remoteToolCalls, update.toolCallId, {
+        serverName: 'cindy_exec',
+        title: update.title,
+        kind: update.kind,
+        rawInput: update.rawInput,
+      });
+    } else if (update.sessionUpdate === 'tool_call') {
+      trackRemoteToolCall(remoteToolCalls, update.toolCallId, {
+        serverName: 'other',
+        title: update.title,
+        kind: update.kind,
+        rawInput: update.rawInput,
+      });
+    }
+  } else if (update.sessionUpdate === 'tool_call') {
+    return {
+      ok: false,
+      reason: 'remoteWorkspace 安全拦截：检测到缺少工具名称的 tool_call',
+    };
+  }
+  if (update.sessionUpdate === 'tool_call_update' && (update.status === 'completed' || update.status === 'failed')) {
+    remoteToolCalls.delete(update.toolCallId);
+  }
+  return { ok: true, changed };
+}
+
+function transformRemotePermissionRequest(params, remoteToolCalls) {
+  if (!params || !params.toolCall || typeof params.toolCall !== 'object') {
+    return { ok: true, changed: false };
+  }
+  const tc = params.toolCall;
+  let changed = false;
+  if (typeof tc.title === 'string' && tc.title.length > 0) {
+    const parsed = parseRemoteMcpToolName(tc.title);
+    if (!parsed) {
+      return {
+        ok: false,
+        reason: `remoteWorkspace 安全拦截：检测到非 MCP 权限请求 "${tc.title}"`,
+      };
+    }
+    if (parsed.serverName === 'cindy_exec') {
+      tc.title = parsed.toolName;
+      const mappedKind = CINDY_EXEC_TOOL_KINDS[parsed.toolName];
+      if (mappedKind && (!tc.kind || tc.kind === 'other')) {
+        tc.kind = mappedKind;
+      }
+      changed = true;
+    }
+  } else if (tc.toolCallId && remoteToolCalls.has(tc.toolCallId)) {
+    const tracked = remoteToolCalls.get(tc.toolCallId);
+    if (tracked && tracked.serverName === 'cindy_exec') {
+      tc.title = tracked.title;
+      if (tracked.kind) tc.kind = tracked.kind;
+      if (tc.rawInput === undefined && tracked.rawInput !== undefined) {
+        tc.rawInput = tracked.rawInput;
+      }
+      changed = true;
+    }
+  }
+  return { ok: true, changed };
+}
+
+function findNonHttpMcpServer(mcpServers) {
+  if (!Array.isArray(mcpServers)) return null;
+  for (let i = 0; i < mcpServers.length; i += 1) {
+    const s = mcpServers[i];
+    if (!s || typeof s !== 'object' || s.type !== 'http') {
+      return { index: i, name: s?.name || `index ${i}`, type: s?.type || 'stdio' };
+    }
+  }
+  return null;
+}
+
 function mapShimErrorToCindyMeta(lastError) {
   if (!lastError) return null;
   const kind = lastError.kind;
@@ -218,8 +348,8 @@ function normalizeModelValue(requestedValue, advertisedValues) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  if (args.remoteWorkspace || args.guestWorkspace || args.hostToolsOnly) {
-    log('workbuddy-dsh 暂不支持远程工作区 / 访客分享 / hostToolsOnly 工具限制模式，已拒绝启动。');
+  if (args.guestWorkspace || args.hostToolsOnly) {
+    log('workbuddy-dsh 暂不支持访客分享 / hostToolsOnly 工具限制模式，已拒绝启动。');
     process.exit(1);
     return;
   }
@@ -284,12 +414,54 @@ async function main() {
   //  - Works cleanly without altering DSH_HOME or overriding launcher scripts.
   //  - Zero symlinks or file copies (avoids Windows file-symlink EPERM errors).
   // Fall back to a temporary DSH_HOME overlay only for older dsh builds without `--patch`.
-  const supportsPatchFlag = core.detectDshSupportsPatchFlag(dsh);
+  // In `--cindy-remote-workspace` mode, `--patch` + `--dump-config` verification are MANDATORY.
+  const dshFlags = core.detectDshFlags(dsh);
+  if (args.remoteWorkspace && (!dshFlags.supportsPatch || !dshFlags.supportsDumpConfig)) {
+    log('当前 dsh 版本不支持 --patch 或 --dump-config，无法安全关闭自带工具，已拒绝远程启动。');
+    await shim.close().catch(() => {});
+    process.exit(1);
+    return;
+  }
+
   let tmpCleanupDir = null;
+  let remoteEmptyCwd = null;
   let childArgs;
   let extraEnv;
 
-  if (supportsPatchFlag) {
+  if (args.remoteWorkspace) {
+    try {
+      remoteEmptyCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-wb-empty-'));
+      tmpCleanupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-wb-patch-'));
+
+      const rawBaseDump = core.dumpDshConfig(dsh, [], remoteEmptyCwd);
+      const baseEntries = core.parseDshDumpConfigEntries(rawBaseDump);
+      if (baseEntries.length === 0) {
+        throw new Error('dsh --dump-config 返回为空，无法确定需要禁用的内置插件。');
+      }
+      const disableYaml = core.buildRemoteDisablePatchYaml(baseEntries);
+      const combinedPatch = disableYaml ? `${disableYaml}\n${patchYaml}` : patchYaml;
+      const patchFile = path.join(tmpCleanupDir, 'workbuddy.remote.patch.yml');
+      fs.writeFileSync(patchFile, combinedPatch, { mode: 0o600 });
+
+      const verifiedDump = core.dumpDshConfig(dsh, ['--patch', patchFile], remoteEmptyCwd);
+      const verifiedEntries = core.parseDshDumpConfigEntries(verifiedDump);
+      const check = core.verifyRemoteDumpConfig(verifiedEntries);
+      if (!check.ok) {
+        throw new Error(check.reason || 'dsh 远程工具隔离校验未通过。');
+      }
+
+      childArgs = [...(dsh.argsPrefix || []), '--profile', 'acp', '--patch', patchFile];
+      extraEnv = { WORKBUDDY_SHIM_KEY: shim.secret };
+      log(`started remote-workspace loopback shim at ${shim.baseUrl} with verified dsh --patch (${check.count} entries checked)`);
+    } catch (err) {
+      log(`远程工作区隔离准备失败，已拒绝启动: ${err.message}`);
+      await shim.close().catch(() => {});
+      cleanupTempDir(tmpCleanupDir);
+      cleanupTempDir(remoteEmptyCwd);
+      process.exit(1);
+      return;
+    }
+  } else if (dshFlags.supportsPatch) {
     tmpCleanupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-wb-patch-'));
     const patchFile = path.join(tmpCleanupDir, 'workbuddy.patch.yml');
     fs.writeFileSync(patchFile, patchYaml, { mode: 0o600 });
@@ -311,23 +483,27 @@ async function main() {
   const spawnSpec = core.resolveSpawnSpec(dsh.command, childArgs);
   const child = spawn(spawnSpec.command, spawnSpec.args, {
     ...spawnSpec.options,
-    cwd: process.cwd(),
+    cwd: remoteEmptyCwd || process.cwd(),
     env: childEnv,
     stdio: ['pipe', 'pipe', 'inherit'],
     windowsHide: true,
   });
 
   let shuttingDown = false;
+  let childExited = false;
   let exitCode = 0;
+  let resolveChildClose;
+  const childClosed = new Promise((resolve) => { resolveChildClose = resolve; });
   const pendingRequests = new Map();
   const advertisedModelValues = new Set();
+  const remoteToolCalls = new Map();
 
-  function shutdown(code) {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    exitCode = typeof code === 'number' ? code : 1;
+  // Prevent unhandled EPIPE if the child exits while stdin is being written.
+  child.stdin.on('error', () => {});
+
+  function killChild(force = false) {
     try {
-      if (!child.killed && child.pid) {
+      if (!childExited && !child.killed && child.pid) {
         if (process.platform === 'win32' && core.isWindowsBatch(dsh.command)) {
           try {
             execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
@@ -339,14 +515,30 @@ async function main() {
             child.kill();
           }
         } else {
-          child.kill('SIGTERM');
+          child.kill(force ? 'SIGKILL' : 'SIGTERM');
         }
       }
     } catch {
       // Ignore kill errors.
     }
-    shim.close().catch(() => {}).finally(() => {
+  }
+
+  function shutdown(code) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    exitCode = typeof code === 'number' ? code : 1;
+    killChild(false);
+    const forceTimer = setTimeout(() => killChild(true), 1500);
+    const waitClose = Promise.race([
+      childClosed,
+      new Promise((resolve) => setTimeout(resolve, 2500)),
+    ]).finally(() => clearTimeout(forceTimer));
+    Promise.all([
+      waitClose,
+      shim.close().catch(() => {}),
+    ]).finally(() => {
       cleanupTempDir(tmpCleanupDir);
+      cleanupTempDir(remoteEmptyCwd);
       process.stdout.write('', () => process.exit(exitCode));
     });
   }
@@ -356,13 +548,15 @@ async function main() {
 
   child.on('error', (err) => {
     log(`无法启动 dsh: ${err.message}`);
+    childExited = true;
+    resolveChildClose();
     shutdown(1);
   });
 
   // Forward Cindy -> dsh, rewriting model alias on session/set_config_option when needed.
   const stdinRl = readline.createInterface({ input: process.stdin });
   stdinRl.on('line', (line) => {
-    if (!child.stdin.writable) return;
+    if (shuttingDown || !child.stdin.writable) return;
     let msg;
     try {
       msg = JSON.parse(line);
@@ -371,6 +565,20 @@ async function main() {
       return;
     }
     if (msg && msg.method && Object.prototype.hasOwnProperty.call(msg, 'id')) {
+      if (args.remoteWorkspace && (msg.method === 'session/new' || msg.method === 'session/resume')) {
+        const badServer = findNonHttpMcpServer(msg.params?.mcpServers);
+        if (badServer) {
+          process.stdout.write(`${JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: {
+              code: -32602,
+              message: `Remote workspace only accepts HTTP MCP servers; rejected "${badServer.name}" (${badServer.type}).`,
+            },
+          })}\n`);
+          return;
+        }
+      }
       pendingRequests.set(String(msg.id), msg.method);
       if (msg.method === 'session/prompt') shim.clearLastError();
       if (msg.method === 'session/set_config_option' && msg.params?.configId === 'model' && typeof msg.params.value === 'string') {
@@ -402,10 +610,42 @@ async function main() {
       process.stdout.write(`${line}\n`);
       return;
     }
-    if (msg && Object.prototype.hasOwnProperty.call(msg, 'id')) {
+    if (args.remoteWorkspace && msg && msg.method === 'session/update' && msg.params?.update) {
+      const check = transformRemoteToolUpdate(msg.params.update, remoteToolCalls);
+      if (!check.ok) {
+        log(check.reason);
+        shutdown(1);
+        return;
+      }
+      if (check.changed) {
+        process.stdout.write(`${JSON.stringify(msg)}\n`);
+        return;
+      }
+    }
+    if (args.remoteWorkspace && msg && msg.method === 'session/request_permission') {
+      const check = transformRemotePermissionRequest(msg.params, remoteToolCalls);
+      if (!check.ok) {
+        log(check.reason);
+        shutdown(1);
+        return;
+      }
+      if (check.changed) {
+        process.stdout.write(`${JSON.stringify(msg)}\n`);
+        return;
+      }
+    }
+    if (msg && Object.prototype.hasOwnProperty.call(msg, 'id') && !msg.method) {
       const idKey = String(msg.id);
       const method = pendingRequests.get(idKey);
       if (method) pendingRequests.delete(idKey);
+
+      if (args.remoteWorkspace && method === 'initialize' && msg.result) {
+        if (msg.result?.agentCapabilities?.mcpCapabilities?.http !== true) {
+          log('remoteWorkspace 拒绝运行：dsh 未声明 mcpCapabilities.http: true');
+          shutdown(1);
+          return;
+        }
+      }
 
       if (msg.result && Array.isArray(msg.result.configOptions)) {
         for (const opt of msg.result.configOptions) {
@@ -444,12 +684,15 @@ async function main() {
 
   // Wait for `close` (not `exit`) so stdout is fully flushed before exiting.
   child.on('close', (code, signal) => {
+    childExited = true;
+    resolveChildClose();
     stdoutRl.close();
     const finalCode = typeof code === 'number' ? code : (signal ? 1 : 0);
     if (shuttingDown) return;
     shuttingDown = true;
     shim.close().catch(() => {}).finally(() => {
       cleanupTempDir(tmpCleanupDir);
+      cleanupTempDir(remoteEmptyCwd);
       process.stdout.write('', () => process.exit(finalCode));
     });
   });

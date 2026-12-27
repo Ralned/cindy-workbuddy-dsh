@@ -4,6 +4,7 @@ Connect your WorkBuddy account (CN or Global) to Cindy's Model Providers and run
 - Requires a WorkBuddy account (`workbuddy.cn` or `workbuddy.ai`).
 - Running tasks requires a local DeepSeek Harness (`dsh`) CLI or DSH Desktop installation (macOS / Windows / Linux).
 - Credentials are stored locally per account directory (`--cindy-account-dir` or your app data folder) and are sent only to official WorkBuddy endpoints.
+- Supports same-account remote calls when local `dsh` provides `--patch` and `--dump-config` (opt in via Cindy's **"Allow remote calls"** setting): disables all non-allowlisted local file/command/unknown plugins, verifies the effective tree with `--dump-config`, starts in an isolated empty cwd, and accepts HTTP MCP servers only. Guest sharing and `hostToolsOnly` remain refused.
 - Each task starts an isolated loopback OpenAI-compatible shim (`127.0.0.1:0`) protected by a per-process random bearer key and writes a temporary `DSH_HOME` overlay without modifying your global `dsh` config.
 
 ## Getting Started

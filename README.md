@@ -35,7 +35,8 @@
 ### 隐私与安全
 - **零外部 npm 依赖**，仅使用 Node.js 内置模块。
 - 登录凭据仅保存在本机插件数据目录（支持 `--cindy-account-dir` 多账号严格隔离），请求仅发往 WorkBuddy 官方接口。
-- 暂未支持远程工作区 / 访客分享 / `hostToolsOnly` 工具限制模式，传入对应参数时会明确拒绝启动。
+- 已支持同账号远程调用（`--cindy-remote-workspace`）：当本机 `dsh` 支持 `--patch` 与 `--dump-config` 时自动上报 `remoteWorkspace: true`，需用户在插件设置中手动开启「允许被远程调用」；启动时按白名单禁用全部本地文件/命令/代码执行与未知插件并复核，在隔离空目录运行，仅接受 HTTP MCP 服务，并还原 `cindy_exec` 工具名与类型。
+- 暂未支持跨账号访客分享（`--cindy-guest-workspace`）与 `hostToolsOnly` 工具限制模式，传入对应参数时会明确拒绝启动。
 
 ### 免责声明
 - 本项目为**非官方社区开源工具**，与腾讯、WorkBuddy、DeepSeek 或 Cindy 官方无任何隶属、合作或背书关系。
@@ -76,7 +77,8 @@ A [Cindy](https://cindy.app) plugin that connects your **WorkBuddy** account (CN
 ### Privacy & Security
 - **Zero external npm dependencies** (Node.js built-ins only).
 - Credentials are stored locally per account directory (`--cindy-account-dir` supported for strict multi-account isolation) and are sent only to official WorkBuddy endpoints.
-- Remote/guest workspace and `hostToolsOnly` flags are refused until built-in tool stripping is guaranteed.
+- Same-account remote workspace (`--cindy-remote-workspace`) is supported when local `dsh` supports `--patch` and `--dump-config` (opt in via Cindy's **"Allow remote calls"** toggle in plugin settings): disables all non-allowlisted plugins, verifies via `--dump-config`, runs in an isolated empty cwd, accepts HTTP MCP servers only, and restores `cindy_exec` tool names and kinds.
+- Cross-account guest sharing (`--cindy-guest-workspace`) and `hostToolsOnly` modes remain refused.
 
 ### Disclaimer
 - This is an **unofficial community open-source project** and is not affiliated with, endorsed by, or sponsored by Tencent, WorkBuddy, DeepSeek, or Cindy.

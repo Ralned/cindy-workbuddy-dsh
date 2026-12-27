@@ -393,6 +393,7 @@
 
   $('checkInBtn').addEventListener('click', async () => {
     $('checkInBtn').disabled = true;
+    let quotaRendered = false;
     try {
       const res = await callWorker('checkin', {
         ...(activeAccountDir ? { accountDir: activeAccountDir } : {}),
@@ -410,9 +411,12 @@
         ...(activeAccountDir ? { accountDir: activeAccountDir } : {}),
       });
       renderQuota(q);
+      quotaRendered = true;
       setStatus('quotaDetail', msg);
     } catch (err) {
       setStatus('quotaDetail', err.message, true);
+    } finally {
+      if (!quotaRendered) $('checkInBtn').disabled = false;
     }
   });
 

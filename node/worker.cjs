@@ -171,7 +171,16 @@ function getDshInfo(customPath, force = false) {
   }
   const runtime = core.findDshRuntime(effectivePath || undefined);
   const version = runtime.available ? core.detectDshVersion(runtime) : undefined;
-  const info = { ...runtime, ...(version ? { version } : {}) };
+  const flags = runtime.available
+    ? core.detectDshFlags(runtime)
+    : { supportsPatch: false, supportsDumpConfig: false };
+  const info = {
+    ...runtime,
+    ...(version ? { version } : {}),
+    supportsPatch: flags.supportsPatch,
+    supportsDumpConfig: flags.supportsDumpConfig,
+    supportsRemoteWorkspace: flags.supportsPatch && flags.supportsDumpConfig,
+  };
   cachedDsh = { key: effectivePath, info, at: now };
   return info;
 }
@@ -433,11 +442,12 @@ function handleAccountLoginCancel(params = {}) {
 async function buildHarnessState(params = {}) {
   const settings = loadSettings();
   const dsh = getDshInfo(params.dshPath, params.force === true);
+  const effectiveDir = resolveEffectiveAccountDir(params.accountDir);
   const catalog = await resolveModels({
     region: params.region || settings.region,
     onlyDeepSeek: params.onlyDeepSeek ?? settings.onlyDeepSeek,
     refresh: params.refresh === true,
-    accountDir: params.accountDir,
+    accountDir: effectiveDir,
   });
 
   const entry = {
@@ -446,6 +456,7 @@ async function buildHarnessState(params = {}) {
     // even if dsh is not yet installed on this machine. wb-dsh-acp.cjs reports a clear
     // action-required error when launching a session without dsh.
     available: true,
+    ...(dsh.available && dsh.supportsRemoteWorkspace ? { remoteWorkspace: true } : {}),
     ...(dsh.version ? { version: dsh.version } : {}),
     ...(!dsh.available ? { message: dsh.message } : {}),
     modes: ['default', 'acceptEdits', 'auto'],
@@ -538,11 +549,12 @@ async function handleDispatch(request) {
     case 'wb/dshPatch': {
       const settings = loadSettings();
       const region = params.region ? core.normalizeRegion(params.region) : settings.region;
+      const effectiveDir = resolveEffectiveAccountDir(params.accountDir);
       const catalog = await resolveModels({
         region,
         onlyDeepSeek: params.onlyDeepSeek !== false,
         refresh: params.refresh === true,
-        accountDir: params.accountDir,
+        accountDir: effectiveDir,
       });
       const yaml = core.buildCordisPatchYaml({
         baseUrl: params.baseUrl || `http://127.0.0.1:${core.DEFAULT_SHIM_PORT}/v1`,

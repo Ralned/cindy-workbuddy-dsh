@@ -1398,6 +1398,7 @@ class WorkBuddyUpstreamClient {
     });
     let response;
     let lastStatus = 0;
+    let consumedErrorBody;
     for (const p of billingMeterPaths(realmOf(credential))) {
       const attempt = await this.fetchImpl(`${billingBase(credential)}${p}`, {
         method: 'POST',
@@ -1406,12 +1407,26 @@ class WorkBuddyUpstreamClient {
         signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
       });
       lastStatus = attempt.status;
-      if (attempt.ok || !pathFallbackStatus(attempt.status)) {
+      if (attempt.ok) {
+        response = attempt;
+        break;
+      }
+      if (attempt.status === 403) {
+        const text = (await attempt.text()).slice(0, ERROR_BODY_LIMIT);
+        if (pathFallbackStatus(attempt.status, text)) continue;
+        consumedErrorBody = text;
+        response = attempt;
+        break;
+      }
+      if (!pathFallbackStatus(attempt.status)) {
         response = attempt;
         break;
       }
     }
     if (!response) throw new Error(`workbuddy billing endpoint failed (http ${lastStatus})`);
+    if (consumedErrorBody !== undefined) {
+      throw new Error(`workbuddy upstream refused the request (http ${response.status}): ${consumedErrorBody.slice(0, 160)}`);
+    }
     const envelope = await readEnvelope(response);
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope);
     const partial = normalizeCreditsDocument(envelope.data);
@@ -1595,7 +1610,13 @@ class WorkBuddyLoginClient {
     } catch {
       return { status: 'pending' };
     }
-    if (envelope.code === LOGIN_PENDING_CODE || envelope.code !== 0) return { status: 'pending' };
+    if (envelope.code === LOGIN_PENDING_CODE) return { status: 'pending' };
+    if (envelope.code !== 0) {
+      if (/expired|cancel|denied|invalid|过期|失效|取消|拒绝/i.test(envelope.msg || '')) {
+        throw new Error(`workbuddy login failed (code ${envelope.code}): ${(envelope.msg || '').slice(0, 160)}`);
+      }
+      return { status: 'pending' };
+    }
     const data = isObject(envelope.data) ? envelope.data : {};
     const accessToken = optionalString(data.accessToken);
     if (!accessToken) return { status: 'pending' };
@@ -2086,6 +2107,7 @@ function buildDshChildEnv(runtime, extraEnv = {}) {
   return {
     ...process.env,
     [pathKey]: mergedPath,
+    ...(runtime?.dshHome && !extraEnv.DSH_HOME ? { DSH_HOME: runtime.dshHome } : {}),
     ...(runtime?.electronRunAsNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
     ...extraEnv,
   };
@@ -2112,8 +2134,10 @@ function detectDshVersion(runtime) {
   }
 }
 
-function detectDshSupportsPatchFlag(runtime) {
-  if (!runtime || !runtime.available || !runtime.command) return false;
+function detectDshFlags(runtime) {
+  if (!runtime || !runtime.available || !runtime.command) {
+    return { supportsPatch: false, supportsDumpConfig: false };
+  }
   try {
     const env = buildDshChildEnv(runtime);
     const args = [...(runtime.argsPrefix || []), '--help'];
@@ -2126,10 +2150,214 @@ function detectDshSupportsPatchFlag(runtime) {
       env,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
-    return /(?:^|\s)--patch\b/m.test(String(out || ''));
+    const text = String(out || '');
+    return {
+      supportsPatch: /(?:^|\s)--patch\b/m.test(text),
+      supportsDumpConfig: /(?:^|\s)--dump-config\b/m.test(text),
+    };
   } catch {
-    return false;
+    return { supportsPatch: false, supportsDumpConfig: false };
   }
+}
+
+function detectDshSupportsPatchFlag(runtime) {
+  return detectDshFlags(runtime).supportsPatch;
+}
+
+function detectDshSupportsRemoteWorkspace(runtime) {
+  const flags = detectDshFlags(runtime);
+  return flags.supportsPatch && flags.supportsDumpConfig;
+}
+
+// Strict allowlist of `dsh --profile acp` entries permitted to remain enabled
+// during `--cindy-remote-workspace` sessions. Any entry not listed here (or
+// whose package name does not match) is forced to `disabled: true` via `--patch`
+// and re-verified with `--dump-config` before spawning the ACP child process.
+const REMOTE_SAFE_ENABLED_ENTRIES = Object.freeze({
+  timer: '@deepseek-ai/cordis-plugin-timer',
+  llm: '@deepseek-ai/dsh-llm',
+  'deepseek-llm-api-extensions': '@deepseek-ai/dsh-deepseek-llm-api-extensions',
+  session: '@deepseek-ai/dsh-session-store',
+  'session-log-deepseek': '@deepseek-ai/dsh-session-log-deepseek',
+  typert: '@deepseek-ai/dsh-typert-registry',
+  'typert-loader': '@deepseek-ai/dsh-typert-loader',
+  'session-title': '@deepseek-ai/dsh-session-title',
+  'user-questions': '@deepseek-ai/dsh-user-questions',
+  agent: '@deepseek-ai/dsh-agent',
+  'plugin-package-inventory-deepseek': '@deepseek-ai/dsh-plugin-package-inventory-deepseek',
+  'agent-default-model': '@deepseek-ai/dsh-agent-default-model',
+  'llm-retry': '@deepseek-ai/dsh-llm-retry',
+  authorization: '@deepseek-ai/dsh-authorization',
+  'deepseek-account': '@deepseek-ai/dsh-deepseek-account',
+  'deepseek-auth': '@deepseek-ai/dsh-deepseek-auth',
+  credentials: '@deepseek-ai/dsh-credentials-local',
+  'llm-pi-ai': '@deepseek-ai/dsh-llm-pi-ai',
+  'session-persistence-jsonl': '@deepseek-ai/dsh-session-persistence-jsonl',
+  'session-data-persisted': '@deepseek-ai/dsh-session-data-persisted',
+  'attachment-local': '@deepseek-ai/dsh-attachment-local',
+  'session-query-sqlite': '@deepseek-ai/dsh-session-query-sqlite',
+  'session-projection': '@deepseek-ai/dsh-session-projection',
+  storage: '@deepseek-ai/dsh-storage',
+  'storage-json': '@deepseek-ai/dsh-storage-json',
+  'storage-domain': '@deepseek-ai/dsh-storage-domain',
+  'session-projection-cache': '@deepseek-ai/dsh-session-projection-cache',
+  otel: '@deepseek-ai/dsh-otel',
+  'session-telemetry-otel': '@deepseek-ai/dsh-session-telemetry-otel',
+  commands: '@deepseek-ai/dsh-commands',
+  'plan-mode': '@deepseek-ai/dsh-plan-mode',
+  'token-meter': '@deepseek-ai/dsh-token-meter',
+  'compaction-basic': '@deepseek-ai/dsh-compaction-basic',
+  'command-compact': '@deepseek-ai/dsh-command-compact',
+  'timeout-policy': '@deepseek-ai/dsh-tool-call-timeout-policy',
+  'spill-local': '@deepseek-ai/dsh-spill-local',
+  'spill-policy': '@deepseek-ai/dsh-spill-policy',
+  'session-checkpoint-policy': '@deepseek-ai/dsh-session-checkpoint-policy',
+  'tool-result-pruner': '@deepseek-ai/dsh-compaction-tool-result-pruner',
+  'image-offload': '@deepseek-ai/dsh-compaction-image-offload',
+  'repeat-tool-reminder': '@deepseek-ai/dsh-repeat-tool-reminder',
+  tools: '@deepseek-ai/dsh-tools',
+  'tool-registry-native': '@deepseek-ai/dsh-tool-registry-native',
+  'system-prompt': '@deepseek-ai/dsh-system-prompt',
+  'agent-loop': '@deepseek-ai/dsh-agent-loop',
+  'llm-deepseek': '@deepseek-ai/dsh-llm-deepseek-api-key',
+  'llm-deepseek-account': '@deepseek-ai/dsh-llm-deepseek-account',
+  'acp-app-startup': '@deepseek-ai/dsh-acp-app',
+  acp: '@deepseek-ai/dsh-acp',
+});
+
+const REMOTE_REQUIRED_ENABLED_IDS = Object.freeze([
+  'acp',
+  'acp-app-startup',
+  'agent',
+  'agent-loop',
+  'llm-pi-ai',
+  'tools',
+  'tool-registry-native',
+]);
+
+function unquoteYamlScalar(raw) {
+  const s = String(raw ?? '').trim();
+  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      return String(JSON.parse(s));
+    } catch {
+      return s.slice(1, -1);
+    }
+  }
+  return s;
+}
+
+function parseDshDumpConfigEntries(yamlText) {
+  const entries = [];
+  let current = null;
+  for (const line of String(yamlText || '').split(/\r?\n/)) {
+    if (!line || /^\s*#/.test(line)) continue;
+    const idMatch = /^- id:\s*(.+?)\s*$/.exec(line);
+    if (idMatch) {
+      if (current) entries.push(current);
+      current = { id: unquoteYamlScalar(idMatch[1]), name: null, disabled: null };
+      continue;
+    }
+    if (!current) continue;
+    if (/^\S/.test(line)) {
+      entries.push(current);
+      current = null;
+      continue;
+    }
+    const nameMatch = /^  name:\s*(.+?)\s*$/.exec(line);
+    if (nameMatch) {
+      current.name = unquoteYamlScalar(nameMatch[1]);
+      continue;
+    }
+    const disabledMatch = /^  disabled:\s*(.+?)\s*$/.exec(line);
+    if (disabledMatch) {
+      current.disabled = disabledMatch[1].trim();
+    }
+  }
+  if (current) entries.push(current);
+  return entries;
+}
+
+function isRemoteSafeEntry(entry) {
+  if (!entry || !entry.id) return false;
+  if (!Object.prototype.hasOwnProperty.call(REMOTE_SAFE_ENABLED_ENTRIES, entry.id)) return false;
+  const expectedName = REMOTE_SAFE_ENABLED_ENTRIES[entry.id];
+  return entry.name === expectedName;
+}
+
+function buildRemoteDisablePatchYaml(entries) {
+  const ids = new Set();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry || !entry.id) continue;
+    if (!isRemoteSafeEntry(entry)) ids.add(entry.id);
+  }
+  if (ids.size === 0) return '';
+  const lines = [];
+  for (const id of ids) {
+    lines.push(`- id: ${JSON.stringify(id)}`);
+    lines.push('  disabled: true');
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function verifyRemoteDumpConfig(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return { ok: false, reason: 'dsh --dump-config 返回为空，无法确认工具隔离状态。' };
+  }
+  const byId = new Map();
+  const unsafeEnabled = [];
+  for (const entry of entries) {
+    if (!entry || !entry.id) continue;
+    byId.set(entry.id, entry);
+    if (entry.disabled === 'true') continue;
+    if (!isRemoteSafeEntry(entry)) {
+      unsafeEnabled.push(`${entry.id} (${entry.name || 'unknown'})`);
+    }
+  }
+  if (unsafeEnabled.length > 0) {
+    return {
+      ok: false,
+      reason: `无法确认以下 dsh 插件已禁用，已拒绝远程启动：${unsafeEnabled.join(', ')}`,
+      unsafeEnabled,
+    };
+  }
+  const missingRequired = [];
+  for (const id of REMOTE_REQUIRED_ENABLED_IDS) {
+    const entry = byId.get(id);
+    if (!entry || entry.disabled === 'true' || !isRemoteSafeEntry(entry)) {
+      missingRequired.push(id);
+    }
+  }
+  if (missingRequired.length > 0) {
+    return {
+      ok: false,
+      reason: `dsh 远程隔离配置缺少必需核心插件：${missingRequired.join(', ')}`,
+      missingRequired,
+    };
+  }
+  return { ok: true, count: entries.length };
+}
+
+function dumpDshConfig(runtime, extraArgs = [], cwd = undefined) {
+  if (!runtime || !runtime.available || !runtime.command) {
+    throw new Error('dsh 运行环境不可用');
+  }
+  const env = buildDshChildEnv(runtime);
+  const args = [...(runtime.argsPrefix || []), '--profile', 'acp', ...extraArgs, '--dump-config'];
+  const spec = resolveSpawnSpec(runtime.command, args);
+  return execFileSync(spec.command, spec.args, {
+    ...spec.options,
+    ...(cwd ? { cwd } : {}),
+    encoding: 'utf8',
+    timeout: 15000,
+    maxBuffer: 8 * 1024 * 1024,
+    windowsHide: true,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
 }
 
 function loadCachedCatalog(region) {
@@ -2360,6 +2588,8 @@ function mergeToolCallDeltas(deltas) {
     if (!slot) {
       slot = { id: delta?.id || `call_${idx}`, type: 'function', index: idx, function: { name: delta?.function?.name || '', arguments: '' } };
       merged.push(slot);
+    } else if (typeof delta?.id === 'string' && delta.id && slot.id === `call_${idx}`) {
+      slot.id = delta.id;
     }
     if (typeof delta?.function?.name === 'string' && delta.function.name) slot.function.name = delta.function.name;
     if (typeof delta?.function?.arguments === 'string') slot.function.arguments += delta.function.arguments;
@@ -2438,17 +2668,29 @@ async function relayStream(res, upstreamRes, signal) {
   if (signal) signal.addEventListener('abort', onAbort, { once: true });
   const decoder = new TextDecoder();
   let buf = '';
+  let pendingCr = false;
   try {
     for (;;) {
       const chunk = await reader.read();
       if (chunk.done) break;
-      buf += decoder.decode(chunk.value, { stream: true });
+      let text = decoder.decode(chunk.value, { stream: true });
+      if (pendingCr) {
+        text = '\r' + text;
+        pendingCr = false;
+      }
+      if (text.endsWith('\r')) {
+        pendingCr = true;
+        text = text.slice(0, -1);
+      }
+      buf += text.replace(/\r\n/g, '\n');
       const cut = buf.lastIndexOf('\n\n');
       if (cut !== -1) {
         res.write(buf.slice(0, cut + 2));
         buf = buf.slice(cut + 2);
       }
     }
+    const tail = decoder.decode();
+    if (pendingCr || tail) buf += `${pendingCr ? '\r' : ''}${tail}`.replace(/\r\n/g, '\n');
     if (buf) res.write(buf);
     if (res.writable && !res.writableEnded) res.end();
   } catch (err) {
@@ -2604,7 +2846,11 @@ async function createWorkBuddyShim(options) {
     getLastError() { return lastError; },
     clearLastError() { lastError = null; },
     close() {
-      return new Promise((resolve) => server.close(() => resolve()));
+      return new Promise((resolve) => {
+        server.close(() => resolve());
+        if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
+        if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      });
     },
   };
 }
@@ -2660,7 +2906,15 @@ module.exports = {
   resolveSpawnSpec,
   buildDshChildEnv,
   detectDshVersion,
+  detectDshFlags,
   detectDshSupportsPatchFlag,
+  detectDshSupportsRemoteWorkspace,
+  REMOTE_SAFE_ENABLED_ENTRIES,
+  REMOTE_REQUIRED_ENABLED_IDS,
+  parseDshDumpConfigEntries,
+  buildRemoteDisablePatchYaml,
+  verifyRemoteDumpConfig,
+  dumpDshConfig,
   loadCachedCatalog,
   saveCachedCatalog,
   parseSecretTokenInput,
