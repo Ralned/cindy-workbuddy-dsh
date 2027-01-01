@@ -301,7 +301,24 @@ function mapShimErrorToCindyMeta(lastError) {
   if (!lastError) return null;
   const kind = lastError.kind;
   if (kind === 'hard_credit') return { kind: 'usage-limit' };
-  if (kind === 'soft_rate') return { kind: 'overloaded' };
+  if (kind === 'soft_rate') {
+    const resetsAt = Number.isFinite(lastError.resetsAt) && lastError.resetsAt > 0
+      ? Math.round(lastError.resetsAt)
+      : undefined;
+    const isLongCooldown = lastError.longCooldown === true
+      || (resetsAt !== undefined && (resetsAt - Date.now()) > core.LONG_RATE_LIMIT_MS);
+    if (isLongCooldown) {
+      return {
+        kind: 'usage-limit',
+        ...(resetsAt !== undefined ? { resetsAt } : {}),
+        ...(lastError.model ? { model: lastError.model } : {}),
+      };
+    }
+    return {
+      kind: 'overloaded',
+      ...(resetsAt !== undefined ? { resetsAt } : {}),
+    };
+  }
   if (kind === 'session_dead' || kind === 'session_expired') return { kind: 'auth-required' };
   if (kind === 'account_restricted') {
     return {
@@ -663,12 +680,17 @@ async function main() {
       }
 
       if (msg.error && (method === 'session/new' || method === 'session/prompt')) {
-        const meta = mapShimErrorToCindyMeta(shim.getLastError());
+        const lastError = shim.getLastError();
+        const meta = mapShimErrorToCindyMeta(lastError);
         if (meta) {
           const data = (msg.error.data && typeof msg.error.data === 'object') ? msg.error.data : {};
           const existingMeta = (data._meta && typeof data._meta === 'object') ? data._meta : {};
+          const cleanMessage = lastError && lastError.longCooldown === true && lastError.message
+            ? lastError.message
+            : msg.error.message;
           msg.error = {
             ...msg.error,
+            message: cleanMessage,
             data: {
               ...data,
               _meta: { ...existingMeta, cindy: meta },

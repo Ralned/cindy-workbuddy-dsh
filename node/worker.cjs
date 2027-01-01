@@ -14,8 +14,8 @@
 const readline = require('node:readline');
 const core = require('./wb-core.cjs');
 
-const USAGE_ACTIVE_TTL_MS = 15 * 1000;
-const USAGE_IDLE_TTL_MS = 5 * 60 * 1000;
+const USAGE_ACTIVE_TTL_MS = 5 * 60 * 1000;
+const USAGE_IDLE_TTL_MS = 60 * 60 * 1000;
 const CATALOG_TTL_MS = 6 * 60 * 60 * 1000;
 const LOGIN_MAX_MS = 10 * 60 * 1000;
 const LOGIN_POLL_MS = 2500;

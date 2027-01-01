@@ -132,19 +132,33 @@
       margin-top: 6px;
       display: flex;
       flex-direction: column;
-      gap: 3px;
-      max-height: 160px;
+      gap: 4px;
+      max-height: 360px;
       overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 0 4px 2px 0;
+      scrollbar-width: thin;
+      scrollbar-gutter: stable;
     }
     .model-item {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      padding: 3px 6px;
+      align-items: baseline;
+      gap: 4px 8px;
+      flex-shrink: 0;
+      padding: 4px 7px;
       border-radius: 5px;
       border: 1px solid var(--border-default, rgba(128, 128, 128, 0.14));
       font-size: 11px;
+    }
+    .model-item > span:first-child {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .model-item > span:last-child {
+      flex-shrink: 0;
+      white-space: nowrap;
     }
     pre.patch {
       margin: 6px 0 0 0;

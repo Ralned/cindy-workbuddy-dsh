@@ -55,6 +55,10 @@ const JSON_TIMEOUT_MS = 30_000;
 const ERROR_BODY_LIMIT = 4096;
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const DEFAULT_SHIM_PORT = 39329;
+const LONG_RATE_LIMIT_MS = 60_000;
+const MAX_COOLDOWN_MS = 48 * 60 * 60 * 1000;
+const DEFAULT_SHIM_MAX_CONCURRENT = 2;
+const DEFAULT_SHIM_MIN_INTERVAL_MS = 250;
 
 const AHEAD_MS = 10 * 86400 * 1000;
 const AGED_MS = 86400 * 1000;
@@ -341,6 +345,13 @@ function usageCacheFileFor(accountDir) {
   return path.join(defaultDataDir(), 'workbuddy-usage-cache.json');
 }
 
+function cooldownsFileFor(accountDir) {
+  if (accountDir && String(accountDir).trim() !== '') {
+    return path.join(String(accountDir).trim(), 'workbuddy-cooldowns.json');
+  }
+  return path.join(defaultDataDir(), 'workbuddy-cooldowns.json');
+}
+
 // ---------------------------------------------------------------------------
 // Identity / User-Agent
 // ---------------------------------------------------------------------------
@@ -566,16 +577,152 @@ function withGatewayChatHeaders(headers, preparedBody) {
 // ---------------------------------------------------------------------------
 
 function businessCodeOf(body) {
+  const doc = parseUpstreamErrorDocument(body);
+  if (doc) {
+    if (typeof doc.code === 'number') return doc.code;
+    if (isObject(doc.error) && typeof doc.error.code === 'number') return doc.error.code;
+  }
   if (!body) return undefined;
-  try {
-    const parsed = typeof body === 'string' ? JSON.parse(body) : body;
-    if (isObject(parsed) && typeof parsed.code === 'number') return parsed.code;
-    if (isObject(parsed) && isObject(parsed.error) && typeof parsed.error.code === 'number') return parsed.error.code;
-  } catch {
-    const m = /"code"\s*:\s*(\d+)/.exec(String(body));
-    if (m) return Number(m[1]);
+  const m = /"code"\s*:\s*(\d+)/.exec(String(body));
+  return m ? Number(m[1]) : undefined;
+}
+
+function parseUpstreamErrorDocument(body) {
+  if (!body) return undefined;
+  let parsed;
+  if (isObject(body)) {
+    parsed = body;
+  } else if (typeof body === 'string') {
+    try {
+      const first = JSON.parse(body);
+      if (isObject(first)) parsed = first;
+    } catch {
+      return undefined;
+    }
+  }
+  if (!parsed) return undefined;
+  // Unwrap double-encoded JSON nested in `message` or `error.message` (e.g. WorkBuddy 6004 relayed through gateways).
+  const nestedRaw = typeof parsed.message === 'string' && parsed.message.trim().startsWith('{')
+    ? parsed.message
+    : (isObject(parsed.error) && typeof parsed.error.message === 'string' && parsed.error.message.trim().startsWith('{')
+      ? parsed.error.message
+      : undefined);
+  if (nestedRaw) {
+    try {
+      const nested = JSON.parse(nestedRaw);
+      if (isObject(nested)) return { ...parsed, ...nested };
+    } catch {
+      // Keep outer object.
+    }
+  }
+  return parsed;
+}
+
+function formatResetAt(ms, region = 'cn') {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const isCn = normalizeRegion(region) === 'cn';
+  const offsetMs = isCn ? 8 * 60 * 60 * 1000 : 0;
+  const d = new Date(ms + offsetMs);
+  const pad = (n) => String(n).padStart(2, '0');
+  const date = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  const time = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+  return `${date} ${time} ${isCn ? 'UTC+8' : 'UTC'}`;
+}
+
+function extractResetAtMs(doc, body) {
+  const candidates = [
+    doc?.resetAt,
+    doc?.resetsAt,
+    doc?.extra?.resetAt,
+    doc?.extra?.resetsAt,
+    doc?.error?.resetAt,
+    doc?.error?.resetsAt,
+    doc?.error?.extra?.resetAt,
+    doc?.error?.extra?.resetsAt,
+  ];
+  for (const c of candidates) {
+    const ms = expiryToMs(c);
+    if (ms > 0) return ms;
+  }
+  if (typeof body === 'string') {
+    const m = /"resetAt"\s*:\s*(\d{9,13})/.exec(body);
+    if (m) {
+      const ms = expiryToMs(Number(m[1]));
+      if (ms > 0) return ms;
+    }
   }
   return undefined;
+}
+
+function parseUpstreamErrorInfo(status, body, options = {}) {
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const doc = parseUpstreamErrorDocument(body);
+  const kind = classifyUpstreamError(status, body);
+  const businessCode = doc && typeof doc.code === 'number'
+    ? doc.code
+    : (doc && isObject(doc.error) && typeof doc.error.code === 'number' ? doc.error.code : businessCodeOf(body));
+  const rawResetAt = extractResetAtMs(doc, body);
+  const resetsAt = rawResetAt && rawResetAt > now
+    ? Math.min(rawResetAt, now + MAX_COOLDOWN_MS)
+    : undefined;
+  const displayType = optionalString(doc?.displayType) || optionalString(doc?.error?.displayType);
+  const requestId = optionalString(doc?.requestId) || optionalString(doc?.error?.requestId);
+  const upstreamMessage = optionalString(doc?.msg)
+    || (typeof doc?.message === 'string' && !doc.message.trim().startsWith('{') ? doc.message : undefined)
+    || (typeof doc?.error?.message === 'string' && !doc.error.message.trim().startsWith('{') ? doc.error.message : undefined);
+  const longCooldown = kind === 'soft_rate' && resetsAt !== undefined && (resetsAt - now) > LONG_RATE_LIMIT_MS;
+  return {
+    kind,
+    businessCode,
+    resetsAt,
+    longCooldown,
+    displayType,
+    requestId,
+    upstreamMessage,
+  };
+}
+
+function formatRateLimitMessage({ model, resetsAt, region = 'cn', upstreamMessage, requestId, longCooldown = false } = {}) {
+  const resetText = resetsAt ? formatResetAt(resetsAt, region) : '';
+  const modelPart = model ? `（模型 ${model}）` : '';
+  const ridPart = requestId ? ` [requestId: ${requestId}]` : '';
+  if (longCooldown) {
+    // Include "usage limit reached" so dsh-llm-pi-ai classifies this as non-retryable QUOTA
+    // instead of retrying HTTP 429 five times while waiting hours for the window reset.
+    const body = resetText
+      ? `WorkBuddy 使用量已超出频率限制${modelPart}（usage limit reached），将在 ${resetText} 重置，您也可以切换其他模型继续使用。`
+      : (upstreamMessage ? `${upstreamMessage}（usage limit reached）` : `WorkBuddy 使用量已超出频率限制${modelPart}（usage limit reached），请切换其他模型或稍后重试。`);
+    return `${body}${ridPart}`;
+  }
+  if (upstreamMessage) return `${upstreamMessage}${ridPart}`;
+  if (resetText) return `WorkBuddy 请求过于频繁${modelPart}，将在 ${resetText} 重置，请稍后重试。${ridPart}`;
+  return `WorkBuddy 请求过于频繁${modelPart}，请稍后重试。${ridPart}`;
+}
+
+function readCooldowns(filePath, now = Date.now()) {
+  const doc = readJsonFile(filePath);
+  if (!doc || !isObject(doc.models)) return {};
+  const active = {};
+  for (const [key, entry] of Object.entries(doc.models)) {
+    if (!isObject(entry)) continue;
+    if (!Number.isFinite(entry.resetsAt) || entry.resetsAt <= now) continue;
+    active[key] = entry;
+  }
+  return active;
+}
+
+function writeCooldowns(filePath, map, now = Date.now()) {
+  const pruned = {};
+  for (const [key, entry] of Object.entries(map || {})) {
+    if (!isObject(entry)) continue;
+    if (!Number.isFinite(entry.resetsAt) || entry.resetsAt <= now) continue;
+    pruned[key] = entry;
+  }
+  try {
+    writeJsonAtomic(filePath, { version: 1, updatedAt: now, models: pruned });
+  } catch {
+    // Best-effort persistence; in-memory cooldown still applies.
+  }
 }
 
 function classifyUpstreamError(status, body) {
@@ -2541,14 +2688,18 @@ function originIsLoopback(origin) {
   return /^https?:\/\/(localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/i.test(origin);
 }
 
-function writeJson(res, status, body) {
+function writeJson(res, status, body, extraHeaders = {}) {
   const payload = JSON.stringify(body);
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(payload),
+    ...extraHeaders,
+  });
   res.end(payload);
 }
 
-function writeOpenAIError(res, status, kind, message) {
-  writeJson(res, status, { error: { message, type: kind, code: kind } });
+function writeOpenAIError(res, status, kind, message, extraHeaders = {}, extraError = {}) {
+  writeJson(res, status, { error: { message, type: kind, code: kind, ...extraError } }, extraHeaders);
 }
 
 const KIND_STATUS = {
@@ -2710,8 +2861,113 @@ async function createWorkBuddyShim(options) {
   const port = Number.isInteger(options.port) ? options.port : 0;
   const secret = options.secret || crypto.randomBytes(32).toString('base64url');
   const requireAuth = options.requireAuth !== false;
+  const maxConcurrent = Number.isInteger(options.maxConcurrent) && options.maxConcurrent > 0
+    ? options.maxConcurrent
+    : DEFAULT_SHIM_MAX_CONCURRENT;
+  const minRequestIntervalMs = Number.isFinite(options.minRequestIntervalMs) && options.minRequestIntervalMs >= 0
+    ? options.minRequestIntervalMs
+    : DEFAULT_SHIM_MIN_INTERVAL_MS;
+  const cooldownsFile = options.cooldownsFile !== undefined
+    ? options.cooldownsFile
+    : cooldownsFileFor(store?.accountDir);
+  const nowFn = typeof options.now === 'function' ? options.now : () => Date.now();
+  const cooldowns = cooldownsFile ? readCooldowns(cooldownsFile, nowFn()) : {};
+
   let lastError = null;
   let modelOverride = options.modelOverride || null;
+  let activeCount = 0;
+  let lastDispatchAt = 0;
+  const waitQueue = [];
+
+  function cooldownKeyFor(cred, modelId) {
+    return `${cred?.uid || '__default__'}::${String(modelId || 'default')}`;
+  }
+
+  function getActiveCooldown(cred, modelId) {
+    const key = cooldownKeyFor(cred, modelId);
+    const entry = cooldowns[key];
+    if (!entry) return null;
+    if (!Number.isFinite(entry.resetsAt) || entry.resetsAt <= nowFn()) {
+      delete cooldowns[key];
+      if (cooldownsFile) writeCooldowns(cooldownsFile, cooldowns, nowFn());
+      return null;
+    }
+    return entry;
+  }
+
+  function recordCooldown(cred, modelId, info, formattedMessage) {
+    if (!info || !Number.isFinite(info.resetsAt) || info.resetsAt <= nowFn()) return;
+    const key = cooldownKeyFor(cred, modelId);
+    cooldowns[key] = {
+      resetsAt: Math.round(info.resetsAt),
+      businessCode: info.businessCode,
+      displayType: info.displayType,
+      requestId: info.requestId,
+      message: formattedMessage,
+      at: nowFn(),
+    };
+    if (cooldownsFile) writeCooldowns(cooldownsFile, cooldowns, nowFn());
+  }
+
+  async function acquireSlot(signal) {
+    if (signal?.aborted) {
+      const err = new Error('request aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
+    if (activeCount >= maxConcurrent) {
+      await new Promise((resolve, reject) => {
+        const entry = { resolve, reject };
+        const onAbort = () => {
+          const idx = waitQueue.indexOf(entry);
+          if (idx !== -1) waitQueue.splice(idx, 1);
+          const err = new Error('request aborted');
+          err.name = 'AbortError';
+          reject(err);
+        };
+        entry.cleanup = () => signal?.removeEventListener('abort', onAbort);
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
+        waitQueue.push(entry);
+      });
+      // Slot was reserved directly by releaseSlot().
+    } else {
+      activeCount += 1;
+    }
+    if (minRequestIntervalMs > 0) {
+      const waitMs = (lastDispatchAt + minRequestIntervalMs) - Date.now();
+      if (waitMs > 0 && !signal?.aborted) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+          }, waitMs);
+          const onAbort = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          if (signal) signal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+    }
+    lastDispatchAt = Date.now();
+    if (signal?.aborted) {
+      releaseSlot();
+      const err = new Error('request aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
+  }
+
+  function releaseSlot() {
+    if (waitQueue.length > 0) {
+      const next = waitQueue.shift();
+      next.cleanup?.();
+      // Keep activeCount unchanged to hand this slot directly to the queued waiter.
+      next.resolve();
+      return;
+    }
+    activeCount = Math.max(0, activeCount - 1);
+  }
 
   function bearerOk(req) {
     if (!requireAuth) return true;
@@ -2790,25 +3046,114 @@ async function createWorkBuddyShim(options) {
         } else if (typeof outgoingObj.model === 'string') {
           outgoingObj.model = outgoingObj.model.replace(/^(?:workbuddy-ai|workbuddy)[/:]/i, '');
         }
+        const modelId = typeof outgoingObj.model === 'string' && outgoingObj.model ? outgoingObj.model : 'default';
+        const region = realmOf(cred);
+        const now = nowFn();
+
+        // Obey active server-issued rate-limit cooldown locally without sending extra upstream requests.
+        const activeCooldown = getActiveCooldown(cred, modelId);
+        if (activeCooldown) {
+          const remainingMs = Math.max(0, activeCooldown.resetsAt - now);
+          const longCooldown = remainingMs > LONG_RATE_LIMIT_MS;
+          const retryAfterSec = Math.max(1, Math.ceil(remainingMs / 1000));
+          const formattedMessage = formatRateLimitMessage({
+            model: modelId,
+            resetsAt: activeCooldown.resetsAt,
+            region,
+            requestId: activeCooldown.requestId,
+            longCooldown,
+          });
+          lastError = {
+            kind: 'soft_rate',
+            status: 429,
+            businessCode: activeCooldown.businessCode,
+            resetsAt: activeCooldown.resetsAt,
+            longCooldown,
+            model: modelId,
+            requestId: activeCooldown.requestId,
+            message: formattedMessage,
+            at: now,
+          };
+          writeOpenAIError(
+            res,
+            429,
+            longCooldown ? 'usage_limit_reached' : 'soft_rate',
+            formattedMessage,
+            { 'Retry-After': String(retryAfterSec) },
+            { resetAt: Math.floor(activeCooldown.resetsAt / 1000), ...(activeCooldown.requestId ? { requestId: activeCooldown.requestId } : {}) },
+          );
+          return;
+        }
+
         const abort = new AbortController();
         res.on('close', () => {
           if (!res.writableEnded) abort.abort();
         });
         const sendOnce = (c) => client.chatStream(c, JSON.stringify(outgoingObj), abort.signal);
-        let result = await sendOnce(cred);
-        if (!result.ok && result.kind === 'session_dead' && cred.refreshToken && !abort.signal.aborted) {
-          try {
-            const renewed = await store.resolve({ force: true });
-            if (renewed) result = await sendOnce(renewed);
-          } catch (refreshErr) {
-            const kind = refreshErr?.refreshFailure === 'credential' ? 'session_expired' : 'session_refresh_failed';
-            lastError = { kind, message: refreshErr.message, at: Date.now() };
-            writeOpenAIError(res, KIND_STATUS[kind] || 502, kind, refreshErr.message);
-            return;
+        let result;
+        try {
+          await acquireSlot(abort.signal);
+        } catch (err) {
+          if (err?.name === 'AbortError') return;
+          throw err;
+        }
+        try {
+          result = await sendOnce(cred);
+          if (!result.ok && result.kind === 'session_dead' && cred.refreshToken && !abort.signal.aborted) {
+            try {
+              const renewed = await store.resolve({ force: true });
+              if (renewed) result = await sendOnce(renewed);
+            } catch (refreshErr) {
+              const kind = refreshErr?.refreshFailure === 'credential' ? 'session_expired' : 'session_refresh_failed';
+              lastError = { kind, message: refreshErr.message, at: nowFn() };
+              writeOpenAIError(res, KIND_STATUS[kind] || 502, kind, refreshErr.message);
+              return;
+            }
           }
+        } finally {
+          releaseSlot();
         }
         if (!result.ok) {
-          lastError = { kind: result.kind, status: result.status, message: result.message, at: Date.now() };
+          const errNow = nowFn();
+          const info = parseUpstreamErrorInfo(result.status, result.message, { now: errNow });
+          if (result.kind === 'soft_rate') {
+            const formattedMessage = formatRateLimitMessage({
+              model: modelId,
+              resetsAt: info.resetsAt,
+              region,
+              upstreamMessage: info.upstreamMessage,
+              requestId: info.requestId,
+              longCooldown: info.longCooldown,
+            });
+            if (info.resetsAt) recordCooldown(cred, modelId, info, formattedMessage);
+            const extraHeaders = info.resetsAt
+              ? { 'Retry-After': String(Math.max(1, Math.ceil((info.resetsAt - errNow) / 1000))) }
+              : {};
+            lastError = {
+              kind: 'soft_rate',
+              status: result.status,
+              businessCode: info.businessCode,
+              resetsAt: info.resetsAt,
+              longCooldown: info.longCooldown,
+              model: modelId,
+              requestId: info.requestId,
+              message: formattedMessage,
+              at: errNow,
+            };
+            writeOpenAIError(
+              res,
+              KIND_STATUS.soft_rate,
+              info.longCooldown ? 'usage_limit_reached' : 'soft_rate',
+              formattedMessage,
+              extraHeaders,
+              {
+                ...(info.resetsAt ? { resetAt: Math.floor(info.resetsAt / 1000) } : {}),
+                ...(info.requestId ? { requestId: info.requestId } : {}),
+              },
+            );
+            return;
+          }
+          lastError = { kind: result.kind, status: result.status, businessCode: info.businessCode, message: result.message, at: errNow };
           writeOpenAIError(res, KIND_STATUS[result.kind] || 502, result.kind, result.message);
           return;
         }
@@ -2873,6 +3218,10 @@ module.exports = {
   catalogCacheFileFor,
   settingsFilePath,
   usageCacheFileFor,
+  cooldownsFileFor,
+  LONG_RATE_LIMIT_MS,
+  readCooldowns,
+  writeCooldowns,
   writeJsonAtomic,
   readJsonFile,
   chatUserAgent,
@@ -2883,6 +3232,9 @@ module.exports = {
   billingHeaders,
   withGatewayChatHeaders,
   classifyUpstreamError,
+  parseUpstreamErrorInfo,
+  formatResetAt,
+  formatRateLimitMessage,
   prepareChatBody,
   prepareInternationalChatBody,
   withPromptCacheKey,
